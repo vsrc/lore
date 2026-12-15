@@ -5302,6 +5302,20 @@ typedef struct lore_branch_merge_start_args_t {
   struct lore_string_array_t link_messages;
 } lore_branch_merge_start_args_t;
 
+// Arguments for squash-merging a source branch into the current branch.
+typedef struct lore_branch_merge_squash_args_t {
+  // Name of the source branch to merge into the current branch
+  struct lore_string_t branch;
+  // Message to use for an auto commit if no conflicts arise. Empty names the squashed branch
+  // and revision.
+  struct lore_string_t message;
+  // Disable auto commit even if no conflicts arise
+  uint8_t no_commit;
+  // Metadata keys to carry from the source revision onto the squash revision. Empty carries
+  // nothing; the single entry `*` carries every key that is not reserved to the merge itself.
+  struct lore_string_array_t inherit_metadata;
+} lore_branch_merge_squash_args_t;
+
 // Arguments for switching the working directory to a different branch or revision.
 typedef struct lore_branch_switch_args_t {
   // Name of the branch
@@ -9007,6 +9021,33 @@ int32_t lore_branch_merge_start(const struct lore_global_args_t *globals,
 void lore_branch_merge_start_async(const struct lore_global_args_t *globals,
                                    const struct lore_branch_merge_start_args_t *args,
                                    struct lore_event_callback_config_t callback);
+
+// Start a squash merge from another branch into the current branch.
+//
+// Runs as `lore_branch_merge_start` does, but the commit is one revision with the merged tree and
+// the current branch as its only parent, so it doesn't reach the source branch's history. A
+// commit of the squash without a message names the squashed branch and revision. Refused for a
+// repository with links.
+//
+// This call does not take a cancel yet.
+//
+// # Events
+//
+// The same events as `lore_branch_merge_start`.
+int32_t lore_branch_merge_squash(const struct lore_global_args_t *globals,
+                                 const struct lore_branch_merge_squash_args_t *args,
+                                 struct lore_event_callback_config_t callback);
+
+// Asynchronous version of `lore_branch_merge_squash`.
+//
+// This call does not take a cancel yet.
+//
+// # Events
+//
+// The same events as `lore_branch_merge_start`.
+void lore_branch_merge_squash_async(const struct lore_global_args_t *globals,
+                                    const struct lore_branch_merge_squash_args_t *args,
+                                    struct lore_event_callback_config_t callback);
 
 // Switch to a different branch and update the working directory.
 //

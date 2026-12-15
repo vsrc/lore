@@ -455,6 +455,77 @@ fn merge_start_local(
 #[derive(
     Debug, Clone, PartialEq, LoreArgs, bitcode::Encode, bitcode::Decode, lore_macro::WireSchema,
 )]
+#[handler(merge_squash_local)]
+/// Arguments for squash-merging a source branch into the current branch.
+pub struct LoreBranchMergeSquashArgs {
+    /// Name of the source branch to merge into the current branch
+    pub branch: LoreString,
+    /// Message to use for an auto commit if no conflicts arise. Empty names the squashed branch
+    /// and revision.
+    pub message: LoreString,
+    /// Disable auto commit even if no conflicts arise
+    pub no_commit: u8,
+    /// Metadata keys to carry from the source revision onto the squash revision. Empty carries
+    /// nothing; the single entry `*` carries every key that is not reserved to the merge itself.
+    pub inherit_metadata: LoreArray<LoreString>,
+}
+
+/// Begins a squash merge of a source branch into the current branch, auto-committing if there
+/// are no conflicts.
+///
+/// A squash merge runs as [`merge_start`] does, but its commit is one revision with the merged
+/// tree and the current branch as its only parent, so it doesn't reach the source branch's
+/// history. A commit of the squash without a message names the squashed branch and revision.
+/// Refused for a repository with links.
+///
+/// # Events
+///
+/// The same events as [`merge_start`].
+pub fn merge_squash(
+    globals: LoreGlobalArgs,
+    args: LoreBranchMergeSquashArgs,
+    callback: LoreEventCallback,
+) -> impl Future<Output = i32> {
+    dispatch_call(globals, args, callback, merge_squash_local)
+}
+
+fn merge_squash_local(
+    globals: LoreGlobalArgs,
+    args: LoreBranchMergeSquashArgs,
+    callback: LoreEventCallback,
+) -> impl Future<Output = i32> {
+    repository_call_write(
+        globals,
+        callback,
+        args,
+        merge_squash,
+        move |repository, token, args| async move {
+            let options = MergeStartOptions {
+                message: args.message.to_string(),
+                link_messages: Default::default(),
+                no_commit: args.no_commit != 0,
+                scope: MergeScope::All,
+                inherit_metadata: MetadataInherit::from_keys(
+                    args.inherit_metadata
+                        .as_slice()
+                        .iter()
+                        .map(LoreString::as_str),
+                ),
+            };
+
+            let branch = branch::resolve(repository.clone(), args.branch.as_str())
+                .await
+                .forward::<MergeError>("resolving branch")?;
+
+            branch::merge::merge_start_squash(repository, &token, branch.id, options).await
+        },
+    )
+}
+
+#[repr(C)]
+#[derive(
+    Debug, Clone, PartialEq, LoreArgs, bitcode::Encode, bitcode::Decode, lore_macro::WireSchema,
+)]
 #[handler(merge_abort_local)]
 /// Arguments for aborting an in-progress branch merge.
 pub struct LoreBranchMergeAbortArgs {

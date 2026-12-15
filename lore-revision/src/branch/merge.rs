@@ -1033,6 +1033,32 @@ pub async fn merge_start(
     branch: BranchId,
     options: MergeStartOptions,
 ) -> Result<Hash, MergeError> {
+    Box::pin(merge_start_as(repository, token, branch, options, false)).await
+}
+
+/// [`merge_start`] for a squash merge: the merge commits as one revision with the merged tree and
+/// the first parent only, so it doesn't reach the source branch's history. Until it commits it is
+/// an ordinary branch merge, which conflicts, resolve, restart and abort handle as any other.
+/// Refused for a repository with links. A commit of the squash without a message names the
+/// squashed branch and revision.
+#[allow(clippy::large_futures)]
+pub async fn merge_start_squash(
+    repository: Arc<RepositoryContext>,
+    token: &RepositoryWriteToken,
+    branch: BranchId,
+    options: MergeStartOptions,
+) -> Result<Hash, MergeError> {
+    Box::pin(merge_start_as(repository, token, branch, options, true)).await
+}
+
+#[allow(clippy::large_futures)]
+async fn merge_start_as(
+    repository: Arc<RepositoryContext>,
+    token: &RepositoryWriteToken,
+    branch: BranchId,
+    options: MergeStartOptions,
+    squash: bool,
+) -> Result<Hash, MergeError> {
     let _kept = execution_context().keep_remote_branches();
     let (state_current, state_staged_opt, current_branch) =
         State::deserialize_current_and_staged(repository.clone())
@@ -1041,7 +1067,20 @@ pub async fn merge_start(
 
     validate_link_messages(&repository, &state_current, &options).await?;
 
-    match &options.scope {
+    let scope = if squash {
+        squash_scope(
+            &repository,
+            &state_current,
+            branch,
+            current_branch,
+            &options.scope,
+        )
+        .await?
+    } else {
+        options.scope.clone()
+    };
+
+    match &scope {
         MergeScope::Link(link_path) => {
             // Link-scoped merges work on the staged state if one exists,
             // since the parent repo may have independently staged changes.
@@ -1125,6 +1164,14 @@ pub async fn merge_start(
                     &classification.conflicts,
                 )
                 .await?;
+            }
+            // A squash stays an ordinary branch merge with both parents until it commits, so
+            // conflicts, resolve, restart and abort work on it unchanged. The flag tells the
+            // commit to drop the second parent.
+            if squash && !dry_run {
+                state_staged.set_squash();
+            }
+            if (unresolved_pins || squash) && !dry_run {
                 signature = state_staged
                     .serialize(repository.clone(), token)
                     .await
@@ -1197,6 +1244,51 @@ pub async fn merge_start(
             .await
         }
     }
+}
+
+/// The scope a squash merge of `branch` into `current_branch` runs in: the main repository. Each
+/// linked repository merges with its own staged state and commit, and a commit settles link rows
+/// by the merge's second parent, which a squash drops. So a squash is refused where the current
+/// revision or the source branch's latest has links, and a link-scoped squash is refused.
+async fn squash_scope(
+    repository: &Arc<RepositoryContext>,
+    state_current: &Arc<State>,
+    branch: BranchId,
+    current_branch: BranchId,
+    scope: &MergeScope,
+) -> Result<MergeScope, MergeError> {
+    // Merging a branch's own remote latest reconciles divergent history, which needs both parents.
+    if branch == current_branch {
+        return Err(NotSupported {
+            operation: "a squash merge of a branch into itself".to_string(),
+        }
+        .into());
+    }
+    if let MergeScope::Link(_) = scope {
+        return Err(NotSupported {
+            operation: "a squash merge of a linked repository".to_string(),
+        }
+        .into());
+    }
+    let source_latest = branch::load_latest(repository.clone(), branch)
+        .await
+        .forward_any::<MergeError>("loading the source branch's latest revision")?;
+    let state_source = State::deserialize(repository.clone(), source_latest)
+        .await
+        .forward::<MergeError>("deserializing the source branch's latest revision")?;
+    for state in [state_current, &state_source] {
+        let mounts =
+            state::collect_link_mounts_below(state, repository, ROOT_NODE, &RelativePath::new())
+                .await
+                .forward::<MergeError>("reading the link mounts")?;
+        if !mounts.is_empty() {
+            return Err(NotSupported {
+                operation: "a squash merge of a repository with links".to_string(),
+            }
+            .into());
+        }
+    }
+    Ok(MergeScope::MainOnly)
 }
 
 /// Merge a specific linked repository, with the links nested in it (`MergeScope::Link`).

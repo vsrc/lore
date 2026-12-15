@@ -1781,6 +1781,45 @@ pub extern "C" fn lore_branch_merge_start_async(
     run_asynchronously(globals, args, callback, dispatch_command);
 }
 
+pub type LoreBranchMergeSquashArgs = crate::branch::LoreBranchMergeSquashArgs;
+
+/// Start a squash merge from another branch into the current branch.
+///
+/// Runs as `lore_branch_merge_start` does, but the commit is one revision with the merged tree and
+/// the current branch as its only parent, so it doesn't reach the source branch's history. A
+/// commit of the squash without a message names the squashed branch and revision. Refused for a
+/// repository with links.
+///
+/// This call does not take a cancel yet.
+///
+/// # Events
+///
+/// The same events as `lore_branch_merge_start`.
+#[unsafe(no_mangle)]
+pub extern "C" fn lore_branch_merge_squash(
+    globals: &LoreGlobalArgs,
+    args: &LoreBranchMergeSquashArgs,
+    callback: LoreEventCallbackConfig,
+) -> i32 {
+    run_synchronously(globals, args, callback, run_command)
+}
+
+/// Asynchronous version of `lore_branch_merge_squash`.
+///
+/// This call does not take a cancel yet.
+///
+/// # Events
+///
+/// The same events as `lore_branch_merge_start`.
+#[unsafe(no_mangle)]
+pub extern "C" fn lore_branch_merge_squash_async(
+    globals: &LoreGlobalArgs,
+    args: &LoreBranchMergeSquashArgs,
+    callback: LoreEventCallbackConfig,
+) {
+    run_asynchronously(globals, args, callback, dispatch_command);
+}
+
 pub type LoreBranchSwitchArgs = crate::branch::LoreBranchSwitchArgs;
 
 /// Switch to a different branch and update the working directory.

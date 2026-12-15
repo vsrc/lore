@@ -32,6 +32,7 @@ use lore::interface::LoreBranchMergeResolveArgs;
 use lore::interface::LoreBranchMergeResolveMineArgs;
 use lore::interface::LoreBranchMergeResolveTheirsArgs;
 use lore::interface::LoreBranchMergeRestartArgs;
+use lore::interface::LoreBranchMergeSquashArgs;
 use lore::interface::LoreBranchMergeStartArgs;
 use lore::interface::LoreBranchMergeUnresolveArgs;
 use lore::interface::LoreBranchProtectArgs;
@@ -187,6 +188,12 @@ pub struct BranchMergeArgs {
     /// Per-link auto commit message. Takes two values: <path> <message>. Can be specified multiple times.
     #[clap(long = "link-message", num_args = 2, value_names = ["PATH", "MESSAGE"])]
     link_messages: Vec<String>,
+
+    /// Commit the merge as one revision whose only parent is the current branch, so the source
+    /// branch's history isn't kept. Without a message, the commit names the squashed branch and
+    /// revision. Not available for a repository with links.
+    #[clap(long, action)]
+    squash: bool,
 }
 
 #[derive(Args)]
@@ -212,7 +219,7 @@ pub struct BranchMergeStartArgs {
     link: Option<String>,
 
     /// Merge only the main repository, skipping all linked repositories
-    #[clap(long, action, conflicts_with = "link")]
+    #[clap(long, action, conflicts_with_all = ["link", "ignore_links", "link_messages"])]
     ignore_links: bool,
 
     /// Carry this metadata key from the source revision onto the merge
@@ -229,6 +236,12 @@ pub struct BranchMergeStartArgs {
         conflicts_with = "ignore_links"
     )]
     link_messages: Vec<String>,
+
+    /// Commit the merge as one revision whose only parent is the current branch, so the source
+    /// branch's history isn't kept. Without a message, the commit names the squashed branch and
+    /// revision. Not available for a repository with links.
+    #[clap(long, action, conflicts_with = "link")]
+    squash: bool,
 }
 
 #[derive(Args)]
@@ -1324,7 +1337,18 @@ fn handle_branch_merge_start(globals: LoreGlobalArgs, args: &BranchMergeStartArg
             .with_defaults(),
     ));
 
-    let status = run_command(globals.clone(), merge_start_args.into(), callback) as u8;
+    let command = if args.squash {
+        LoreBranchMergeSquashArgs {
+            branch: merge_start_args.branch,
+            message: merge_start_args.message,
+            no_commit: merge_start_args.no_commit,
+            inherit_metadata: merge_start_args.inherit_metadata,
+        }
+        .into()
+    } else {
+        merge_start_args.into()
+    };
+    let status = run_command(globals.clone(), command, callback) as u8;
     link_conflicts.print_any(globals);
     status
 }
@@ -1508,6 +1532,7 @@ pub fn handle_branch_merge(globals: LoreGlobalArgs, args: &BranchMergeArgs) -> u
             ignore_links: false,
             inherit_metadata: args.inherit_metadata.clone(),
             link_messages: args.link_messages.clone(),
+            squash: args.squash,
         };
 
         return handle_branch_merge_start(globals, &sub_args);
