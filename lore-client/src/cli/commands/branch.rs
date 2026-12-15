@@ -2020,21 +2020,32 @@ pub enum DeleteDecision {
     Refuse,
 }
 
+/// `count` revisions in words: "1 revision", "3 revisions".
+fn revisions(count: u64) -> String {
+    if count == 1 {
+        "1 revision".to_string()
+    } else {
+        format!("{count} revisions")
+    }
+}
+
 /// The lines `lore branch delete` prints about `findings` of the branch `name`.
 pub fn delete_report(name: &str, findings: &DeleteFindings) -> Vec<String> {
     let mut lines = Vec::new();
     if findings.unmerged_revisions > 0 {
         lines.push(format!(
-            "Branch {name} has {} revisions that no other branch holds (about {} on the server).",
-            findings.unmerged_revisions,
+            "Branch {name} has {} that no other branch holds (about {} on the server).",
+            revisions(findings.unmerged_revisions),
             format_bytes_to_string(findings.freed_bytes)
         ));
     }
     if findings.unpushed_revisions > 0 {
-        lines.push(format!(
-            "{} local revisions were never pushed; they stay on this machine only.",
-            findings.unpushed_revisions
-        ));
+        lines.push(match findings.unpushed_revisions {
+            1 => "1 local revision was never pushed; it stays on this machine only.".to_string(),
+            count => format!(
+                "{count} local revisions were never pushed; they stay on this machine only."
+            ),
+        });
     }
     lines
 }
