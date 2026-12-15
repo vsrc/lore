@@ -36,6 +36,20 @@ fn the_report_names_unmerged_and_unpushed_revisions() {
             "2 local revisions were never pushed; they stay on this machine only.",
         ]
     );
+
+    let single = DeleteFindings {
+        unmerged_revisions: 1,
+        freed_bytes: 873,
+        unpushed_revisions: 1,
+        ..Default::default()
+    };
+    assert_eq!(
+        delete_report("feature", &single),
+        [
+            "Branch feature has 1 revision that no other branch holds (about 873 bytes on the server).",
+            "1 local revision was never pushed; it stays on this machine only.",
+        ]
+    );
 }
 
 /// A branch with nothing unmerged is deleted without asking, an unmerged one is deleted with
