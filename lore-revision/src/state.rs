@@ -18,6 +18,7 @@ pub mod node;
 pub(crate) mod os_diff;
 #[cfg(feature = "test-util")]
 pub mod os_diff;
+pub mod reachable;
 #[cfg(not(feature = "test-util"))]
 mod stream;
 #[cfg(feature = "test-util")]

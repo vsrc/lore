@@ -11,6 +11,7 @@ mod authnz;
 mod cache;
 mod correlation;
 mod execution_state;
+mod gc;
 mod grpc;
 mod hooks;
 mod http;

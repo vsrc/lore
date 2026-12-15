@@ -20,6 +20,7 @@ use std::time::Duration;
 use anyhow::Result;
 use anyhow::anyhow;
 use clap::Parser;
+use clap::Subcommand;
 use lore_base::lore_spawn;
 use lore_base::runtime::LORE_CONTEXT;
 use lore_base::runtime::LoreTaskLifecycleEvent;
@@ -84,6 +85,7 @@ use crate::auth::oidc::advertised_oidc;
 use crate::authnz::repository_authorizer::RepositoryAuthorizer;
 use crate::authnz::repository_catalog::RepositoryCatalog;
 use crate::authnz::repository_registry::RepositoryRegistry;
+use crate::gc::GcArgs;
 use crate::grpc::GrpcInternalServerBuilder;
 use crate::grpc::GrpcServerBuilder;
 use crate::grpc::GrpcTimeouts;
@@ -173,14 +175,28 @@ pub struct Cli {
     /// `<environment>.toml`, `<environment>_<region>.toml`, and `local.toml`
     /// from this directory as overrides. When unset, only the built-in defaults
     /// and environment variables are used.
-    #[arg(long, value_name = "DIR", env = "LORE_CONFIG_PATH")]
+    #[arg(long, global = true, value_name = "DIR", env = "LORE_CONFIG_PATH")]
     pub config: Option<String>,
 
     /// Environment name selecting the `<environment>.toml` override to load.
     ///
     /// Defaults to `local` when neither the flag nor `LORE_ENV` is set.
-    #[arg(long, value_name = "ENV", env = "LORE_ENV")]
+    #[arg(long, global = true, value_name = "ENV", env = "LORE_ENV")]
     pub env: Option<String>,
+
+    /// What to run. The server, when none is given.
+    #[command(subcommand)]
+    pub command: Option<ServerCommand>,
+}
+
+/// A task the server binary runs in place of serving.
+#[derive(Debug, Subcommand)]
+pub enum ServerCommand {
+    /// Free stored content that no branch of any repository reaches.
+    ///
+    /// Works on the local stores of the configuration, with the server stopped. An archived branch
+    /// keeps its content, a deleted one doesn't.
+    Gc(GcArgs),
 }
 
 /// Entry point for the Lore server.
@@ -221,6 +237,9 @@ pub fn server_main(config: ServerConfig) -> Result<()> {
     let runtime_shutdown_timeout = settings.server.runtime_shutdown_timeout_seconds;
 
     lore_base::log::set_log_callback(Some(server_log_dispatch));
+    if let Some(ServerCommand::Gc(args)) = cli.command {
+        return collect_garbage(&settings, &args);
+    }
 
     let runtime_handle = server_runtime(&settings);
     let result = runtime_handle.block_on({
@@ -239,6 +258,47 @@ pub fn server_main(config: ServerConfig) -> Result<()> {
     // Released only now that the runtime has dropped every request task and what it spawned:
     // until then one could still be using the store files.
     result.map(drop)
+}
+
+/// Runs `loreserver gc` on the local stores `settings` configure, and prints its report. Warnings
+/// go to standard error.
+fn collect_garbage(settings: &Settings, args: &GcArgs) -> Result<()> {
+    let (Some(immutable), Some(mutable)) = (
+        settings
+            .immutable_store
+            .local
+            .as_ref()
+            .filter(|_| settings.immutable_store.mode == "local"),
+        settings
+            .mutable_store
+            .local
+            .as_ref()
+            .filter(|_| settings.mutable_store.mode == "local"),
+    ) else {
+        anyhow::bail!("Garbage collection needs both stores in local mode");
+    };
+    let _ = tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_max_level(tracing::Level::WARN)
+        .try_init();
+
+    let report = server_runtime(settings).block_on({
+        let execution = setup_execution(module_path!(), String::default(), String::default());
+        LORE_CONTEXT.scope(execution, async move {
+            Box::pin(crate::gc::collect_at(
+                &local_store_path(&immutable.path),
+                &local_store_path(&mutable.path),
+                local_mutable_store_settings(mutable),
+                args,
+            ))
+            .await
+        })
+    });
+    lore_base::runtime::runtime_shutdown_timeout(Duration::from_secs(
+        settings.server.runtime_shutdown_timeout_seconds as u64,
+    ));
+    println!("{}", report?);
+    Ok(())
 }
 
 /// Waits for a shutdown signal, then drains all endpoints within the given timeout.
@@ -1525,6 +1585,24 @@ async fn configure_local_immutable_store(
     Ok(store)
 }
 
+/// The settings the server opens its local mutable store with.
+fn local_mutable_store_settings(
+    settings: &LocalMutableStoreSettings,
+) -> lore_storage::MutableStoreSettings {
+    lore_storage::MutableStoreSettings {
+        flush_delay_seconds: settings.flush_delay_seconds as u64,
+        initial_fan_out_level: lore_storage::local::fan_out::FAN_OUT_LEVEL_MAX, /* Server mode, full 256-bucket layout from the start */
+        fan_out_threshold: lore_storage::local::fan_out::FAN_OUT_THRESHOLD_DEFAULT,
+        authoritative: true, /* Server local store is the source of truth, not a cache */
+        reuse_state_across_holds: true, /* Server mode, claimed for its life once configured: keeps what it loaded before the claim */
+        max_parallel_background_flushes: std::num::NonZeroUsize::new(
+            settings
+                .max_parallel_background_flushes
+                .unwrap_or(crate::settings::DEFAULT_MAX_PARALLEL_BACKGROUND_FLUSHES),
+        ),
+    }
+}
+
 async fn configure_local_mutable_store(
     settings: &LocalMutableStoreSettings,
     immutable_store: Arc<dyn ImmutableStore>,
@@ -1535,14 +1613,7 @@ async fn configure_local_mutable_store(
 
     Ok(lore_storage::local::mutable_store::create(
         Some(store_path.as_path()),
-        lore_storage::MutableStoreSettings {
-            flush_delay_seconds: settings.flush_delay_seconds as u64,
-            initial_fan_out_level: lore_storage::local::fan_out::FAN_OUT_LEVEL_MAX, /* Server mode, full 256-bucket layout from the start */
-            fan_out_threshold: lore_storage::local::fan_out::FAN_OUT_THRESHOLD_DEFAULT,
-            authoritative: true, /* Server local store is the source of truth, not a cache */
-            reuse_state_across_holds: true, /* Server mode, claimed for its life once configured: keeps what it loaded before the claim */
-            max_parallel_background_flushes: std::num::NonZeroUsize::new(settings.max_parallel_background_flushes.unwrap_or(crate::settings::DEFAULT_MAX_PARALLEL_BACKGROUND_FLUSHES)),
-        },
+        local_mutable_store_settings(settings),
         immutable_store,
     )
     .await?)
