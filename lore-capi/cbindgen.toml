@@ -240,6 +240,7 @@ include = [
 "LoreBranchMergeResolveTheirsArgs" = "lore_branch_merge_resolve_theirs_args_t"
 "LoreBranchMergeRestartArgs" = "lore_branch_merge_restart_args_t"
 "LoreBranchMergeStartArgs" = "lore_branch_merge_start_args_t"
+"LoreBranchMergeSquashArgs" = "lore_branch_merge_squash_args_t"
 "LoreBranchMergeStartBeginEventData" = "lore_branch_merge_start_begin_event_data_t"
 "LoreBranchMergeStartEndEventData" = "lore_branch_merge_start_end_event_data_t"
 "LoreCherryPickStartBeginEventData" = "lore_cherry_pick_start_begin_event_data_t"

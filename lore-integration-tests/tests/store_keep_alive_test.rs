@@ -230,7 +230,6 @@ mod store_keep_alive_tests {
                 link: Default::default(),
                 ignore_links: 0,
                 inherit_metadata: Default::default(),
-                squash: 0,
             },
             None,
         )

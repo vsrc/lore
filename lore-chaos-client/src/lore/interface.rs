@@ -112,7 +112,6 @@ impl LoreInterface {
                 link: Default::default(),
                 ignore_links: 0,
                 inherit_metadata: Default::default(),
-                squash: 0,
             },
             Some(Box::new(move |event| match event {
                 LoreEvent::BranchMergeStartEnd(event) => {
