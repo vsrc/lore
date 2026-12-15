@@ -2270,9 +2270,45 @@ async fn push_target(
     run: &PushRun,
     mut report: Option<&mut PushReport>,
 ) -> Result<(), PushError> {
+    let plan = &target.plan;
+    // The plan counts on the peer holding what it once accepted, but the peer may have collected
+    // the branch that a new one starts on.
+    if !run.dry_run
+        && plan.remote_metadata.is_zero()
+        && !plan.branch_point.is_zero()
+        && !plan.pushes(plan.branch_point)
+    {
+        let storage = push_session(&target.repository).await?;
+        Box::pin(upload_missing_history(
+            &target.repository,
+            target.branch,
+            &storage,
+            plan.remote.environment.max_query_batch(),
+            vec![plan.branch_point],
+        ))
+        .await?;
+    }
     let Some(mut started) = start_target(target, run.dry_run, report.as_deref_mut()).await? else {
         return Ok(());
     };
+    // The local store may record what the lines that merges name hold as durable from an earlier
+    // push of their branch, which the peer may have collected since.
+    let lines: Vec<Hash> = plan
+        .revisions
+        .iter()
+        .filter(|pushed| !pushed.local)
+        .map(|pushed| pushed.revision)
+        .collect();
+    if !run.dry_run && !lines.is_empty() {
+        Box::pin(upload_missing_history(
+            &target.repository,
+            target.branch,
+            &started.storage,
+            plan.remote.environment.max_query_batch(),
+            lines,
+        ))
+        .await?;
+    }
     for pushed in &target.plan.revisions {
         if pushed.local {
             push_local_revision(
@@ -2288,6 +2324,7 @@ async fn push_target(
             let state = State::deserialize(target.repository.clone(), pushed.revision)
                 .await
                 .forward::<PushError>("deserializing divergent revision state")?;
+            upload_merge_source(target, &started.storage, &state, run.dry_run).await?;
             upload_revision_fragments(
                 &target.repository,
                 target.branch,
@@ -2406,12 +2443,7 @@ async fn start_target(
         return Ok(None);
     }
 
-    let storage = immutable::pooled_session(
-        repository,
-        execution_context().globals().correlation_id.as_str(),
-    )
-    .await
-    .forward::<PushError>("opening storage session")?;
+    let storage = push_session(repository).await?;
 
     Ok(Some(TargetRun {
         revision_protocol,
@@ -2420,6 +2452,18 @@ async fn start_target(
         current_latest: Hash::default(),
         fast_forward_merged: false,
     }))
+}
+
+/// The session a push of `repository` uploads through.
+async fn push_session(
+    repository: &Arc<RepositoryContext>,
+) -> Result<Arc<StorageSession>, PushError> {
+    immutable::pooled_session(
+        repository,
+        execution_context().globals().correlation_id.as_str(),
+    )
+    .await
+    .forward::<PushError>("opening storage session")
 }
 
 /// Push `revision` of the history of `target`'s branch: rebase it on the last revision the peer
@@ -2479,6 +2523,7 @@ async fn push_local_revision(
         .send();
     }
 
+    upload_merge_source(target, &started.storage, &state, dry_run).await?;
     upload_revision_fragments(
         repository,
         branch,
@@ -2518,15 +2563,27 @@ async fn push_local_revision(
             run.force,
             run.fast_forward_merge,
             || {
-                Box::pin(upload_revision_fragments(
-                    repository,
-                    branch,
-                    &started.storage,
-                    plan.remote.environment.max_query_batch(),
-                    &state,
-                    false,
-                    Collection::Recovery,
-                ))
+                Box::pin(async {
+                    let max_query_batch = plan.remote.environment.max_query_batch();
+                    upload_missing_history(
+                        repository,
+                        branch,
+                        &started.storage,
+                        max_query_batch,
+                        vec![state.parent_self(), state.parent_other()],
+                    )
+                    .await?;
+                    upload_revision_fragments(
+                        repository,
+                        branch,
+                        &started.storage,
+                        max_query_batch,
+                        &state,
+                        false,
+                        Collection::Recovery,
+                    )
+                    .await
+                })
             },
         )
         .await
@@ -3574,6 +3631,24 @@ async fn upload_revision_fragments(
         fragments.push(Address::zero_context_hash(state.parent_other()));
     }
 
+    // The peer takes a revision it holds to be complete, and a later push no longer offers what is
+    // recorded as durable. The revision itself therefore goes up after everything it references, so
+    // that a recovery which stops part way starts over.
+    if collection == Collection::Recovery {
+        let revision = Address::zero_context_hash(state.revision());
+        fragments.retain(|address| *address != revision);
+        query_and_push_fragments(
+            repository.clone(),
+            branch,
+            storage.clone(),
+            max_query_batch,
+            fragments,
+            dry_run,
+        )
+        .await?;
+        fragments = vec![revision];
+    }
+
     query_and_push_fragments(
         repository.clone(),
         branch,
@@ -3585,6 +3660,78 @@ async fn upload_revision_fragments(
     .await
 }
 
+/// Upload the history of the second parent of `state`, where the plan counts on the peer holding it
+/// and the peer collected it since. It has to come first: [`upload_revision_fragments`] sends the
+/// second parent alone, and the peer would take it to be complete.
+async fn upload_merge_source(
+    target: &PushTarget,
+    storage: &Arc<StorageSession>,
+    state: &State,
+    dry_run: bool,
+) -> Result<(), PushError> {
+    let source = state.parent_other();
+    if dry_run || source.is_zero() || target.plan.pushes(source) {
+        return Ok(());
+    }
+    Box::pin(upload_missing_history(
+        &target.repository,
+        target.branch,
+        storage,
+        target.plan.remote.environment.max_query_batch(),
+        vec![source],
+    ))
+    .await
+}
+
+/// Upload those of `revisions` and of their ancestors that the peer no longer holds, as after it
+/// collected a deleted branch, oldest first. The walk ends at each revision the peer holds, which
+/// it holds with everything the revision reaches.
+async fn upload_missing_history(
+    repository: &Arc<RepositoryContext>,
+    branch: BranchId,
+    storage: &Arc<StorageSession>,
+    max_query_batch: Option<usize>,
+    revisions: Vec<Hash>,
+) -> Result<(), PushError> {
+    let push_stats = execution_context().push_stats().clone();
+    let mut visited = HashSet::new();
+    let mut missing = vec![];
+    let mut asked = revisions;
+    loop {
+        asked.retain(|revision| !revision.is_zero() && visited.insert(*revision));
+        if asked.is_empty() {
+            break;
+        }
+        let addresses = asked.drain(..).map(Address::zero_context_hash).collect();
+        let answer = push_query(storage.clone(), addresses, max_query_batch, &push_stats).await?;
+        for address in answer.absent {
+            let state = State::deserialize(repository.clone(), address.hash)
+                .await
+                .forward_with::<PushError, _>(|| {
+                    format!("reading revision {}, which the remote lacks", address.hash)
+                })?;
+            asked.extend([state.parent_self(), state.parent_other()]);
+            missing.push(state);
+        }
+    }
+
+    missing.sort_by_key(|state| state.revision_number());
+    for state in &missing {
+        lore_debug!("Uploading revision {} again", state.revision());
+        upload_revision_fragments(
+            repository,
+            branch,
+            storage,
+            max_query_batch,
+            state,
+            false,
+            Collection::Recovery,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
 /// Offer `revision` to the peer as the latest revision of `branch`, and return the peer's answer.
 ///
 /// A peer that holds no such branch had it deleted while the push ran: the branch is created on
@@ -3592,7 +3739,8 @@ async fn upload_revision_fragments(
 /// for a missing fragment has `recover` upload what it is missing, and `revision` is offered once
 /// more. A push that stopped part way can leave a list on the peer without every fragment it
 /// names, and a list the local store has since evicted hides those fragments from the collection
-/// of [`Collection::New`]. `recover` runs at most once, and only after such a refusal.
+/// of [`Collection::New`]. So does the local record of what is durable, once the peer collected a
+/// deleted branch. `recover` runs at most once, and only after such a refusal.
 #[allow(clippy::too_many_arguments)]
 #[lore_macro::test_pub]
 async fn offer_revision(

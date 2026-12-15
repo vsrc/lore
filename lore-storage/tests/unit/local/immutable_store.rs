@@ -31,6 +31,7 @@ use zerocopy::FromBytes;
 use zerocopy::FromZeros;
 use zerocopy::IntoBytes;
 
+mod gc;
 mod info;
 #[cfg(feature = "oodle")]
 mod oodle_migration;

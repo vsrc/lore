@@ -39,6 +39,7 @@ mod link_target;
 mod lookup_index;
 mod namespace;
 mod pending;
+mod reachable;
 mod relocate;
 mod reparent;
 mod repository_tests;

@@ -1334,9 +1334,7 @@ async fn load_head_and_incoming(
     let head = head.filter_slow_down()?.unwrap_or_default();
     let incoming = incoming.filter_slow_down()?.warn_map_err(|err| {
         if err.is_not_found() {
-            Status::not_found(format!(
-                "Revision '{latest}' to push to latest is not found"
-            ))
+            missing_revision_status(latest)
         } else {
             Status::internal(format!("failed to load current latest state: {err}"))
         }
@@ -1431,7 +1429,13 @@ async fn verify_incoming_fragments(
     let parent = State::deserialize(repository.clone(), state.parent_self())
         .await
         .filter_slow_down()?
-        .warn_map_err(|err| Status::internal(format!("Failed to load incoming state: {err}")))?;
+        .warn_map_err(|err| {
+            if err.is_not_found() {
+                missing_revision_status(state.parent_self())
+            } else {
+                Status::internal(format!("Failed to load parent state: {err}"))
+            }
+        })?;
 
     let other = load_other_parent_state(repository.clone(), &state).await?;
 
@@ -1838,6 +1842,17 @@ fn first_missing_fragment(batch: &[Address], answers: &[StoreMatchResult]) -> Op
     Some(address)
 }
 
+/// The refusal of a push whose revision, or a parent of it, `revision`, the store doesn't hold:
+/// that of a missing fragment, to which a client answers by uploading what is missing. The store
+/// can have held the revision before, as the client's records say, and have collected it since.
+fn missing_revision_status(revision: Hash) -> Status {
+    let address = Address::zero_context_hash(revision);
+    address_not_found_status(
+        &AddressNotFound::from(address),
+        format!("Missing fragment '{address}'"),
+    )
+}
+
 /// The state of the second parent `state` names, or `None` when it names none.
 ///
 /// Only a merge revision names one, and both the revision number the merge takes and the
@@ -1853,16 +1868,12 @@ async fn load_other_parent_state(
         return Ok(None);
     }
 
-    let address = Address::zero_context_hash(state.parent_other());
     let other_parent_state = State::deserialize(repository, state.parent_other())
         .await
         .filter_slow_down()?
         .warn_map_err(|err| {
             if err.is_not_found() {
-                return address_not_found_status(
-                    &AddressNotFound::from(address),
-                    format!("Missing fragment '{address}'"),
-                );
+                return missing_revision_status(state.parent_other());
             }
 
             Status::internal(format!("Failed to load other parent state: {err}"))

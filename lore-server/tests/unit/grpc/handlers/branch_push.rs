@@ -649,8 +649,10 @@ mod push {
 
     use super::*;
 
+    /// The client's records can say that the server holds a revision which it has collected since.
+    /// It uploads what is named as missing. To a `NotFound` it would create the branch again.
     #[tokio::test]
-    async fn push_unknown_revision_returns_not_found() {
+    async fn push_unknown_revision_is_refused_as_a_missing_fragment() {
         let repository_id = random::<RepositoryId>();
         let branch_id = BranchId::from(uuid::Uuid::now_v7());
 
@@ -701,9 +703,9 @@ mod push {
             let Err(status) = result else {
                 panic!("an unknown revision cannot be pushed");
             };
-            assert_eq!(status.code(), Code::NotFound);
+            assert_eq!(status.code(), Code::FailedPrecondition);
             let error = lore_transport::ProtocolError::from(status);
-            assert!(error.is_not_found(), "{error:?}");
+            assert!(error.is_address_not_found(), "{error:?}");
         }))
         .await;
     }
@@ -842,6 +844,23 @@ mod push {
     /// report the address as a missing fragment like the query does.
     #[tokio::test]
     async fn a_merge_missing_its_other_parent_names_that_address() {
+        Box::pin(a_revision_missing_a_parent_names_that_address(|parent| {
+            (Hash::default(), parent)
+        }))
+        .await;
+    }
+
+    /// As [`a_merge_missing_its_other_parent_names_that_address`], for the first parent, as of a
+    /// branch that starts at a revision the server has collected.
+    #[tokio::test]
+    async fn a_revision_missing_its_first_parent_names_that_address() {
+        Box::pin(a_revision_missing_a_parent_names_that_address(|parent| {
+            (parent, Hash::default())
+        }))
+        .await;
+    }
+
+    async fn a_revision_missing_a_parent_names_that_address(parents: fn(Hash) -> (Hash, Hash)) {
         let repository_id = random::<RepositoryId>();
 
         let (peer_store, peer_mutable, execution) =
@@ -863,19 +882,19 @@ mod push {
             ));
 
             let branch = create_test_branch(&repository).await;
-            let other =
+            let parent =
                 serialize_revision(&peer, branch, Hash::default(), Hash::default(), 1).await;
-            let merge =
-                serialize_revision(&peer, branch, Hash::default(), other.revision(), 2).await;
+            let (first, second) = parents(parent.revision());
+            let pushed = serialize_revision(&peer, branch, first, second, 2).await;
 
-            hand_over_fragment(&peer_store, &store, repository_id, merge.revision()).await;
-            hand_over_fragment(&peer_store, &store, repository_id, merge.metadata_hash()).await;
+            hand_over_fragment(&peer_store, &store, repository_id, pushed.revision()).await;
+            hand_over_fragment(&peer_store, &store, repository_id, pushed.metadata_hash()).await;
 
             let Err(status) = push(
                 repository,
                 None,
                 branch,
-                merge.revision(),
+                pushed.revision(),
                 crate::util::test_support::PUSH_ANY,
                 true,
                 false,
@@ -885,7 +904,7 @@ mod push {
             )
             .await
             else {
-                panic!("a merge missing the line it joins cannot be pushed");
+                panic!("a revision missing a parent cannot be pushed");
             };
 
             assert_eq!(status.code(), Code::FailedPrecondition);
@@ -893,7 +912,7 @@ mod push {
                 status.message(),
                 format!(
                     "Missing fragment '{}'",
-                    Address::zero_context_hash(other.revision())
+                    Address::zero_context_hash(parent.revision())
                 ),
                 "the absent parent has to be the fragment named"
             );

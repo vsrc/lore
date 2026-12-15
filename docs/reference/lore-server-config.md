@@ -4,6 +4,7 @@
 
 ```bash
 loreserver [--config <DIR>] [--env <ENV>]
+loreserver gc [--dry-run] [--safety-window <TIME>] [--config <DIR>] [--env <ENV>]
 ```
 
 The Lore Server binary (`loreserver`) reads its settings from three layered sources: the built-in defaults baked into the binary at compile time, optional TOML files layered over them, and `LORE__`-prefixed environment variables. All configuration is optional — run `loreserver` with no arguments and it starts a throwaway single-node server from the built-in defaults. This page catalogs every CLI flag, config-file layer, and settings field, including the AWS, DynamoDB, Consul, and hook plugin backends, and the default each falls back to.
@@ -26,6 +27,23 @@ Sets the directory the server loads optional override files from (see [Config-fi
 ### `--env`
 
 Selects which `<environment>.toml` file the server layers over the defaults. Defaults to `local` when neither `--env` nor `LORE_ENV` is set, so a config directory with a `local.toml` overlay is picked up without any extra flag.
+
+## `loreserver gc`
+
+Frees the stored content that no live or archived branch of any repository reaches, then prints what it freed and exits. It needs `immutable_store.mode` and `mutable_store.mode` to be `local`, works on the stores that configuration names, and refuses to run while a server or another process uses them, so stop the server first.
+
+| Flag | Argument | Default | Description |
+| --- | --- | --- | --- |
+| `--dry-run` | none | off | Report what each repository stores and what a run would free, and free nothing. Opening the stores can still finish housekeeping that a server left behind when it was killed. |
+| `--safety-window` | `<TIME>` | `2h` | Keep unreferenced content written or read within this time, a whole number followed by `s`, `m`, `h` or `d`. |
+
+A run keeps the latest revision of every branch, archived ones included, with its whole history through both parents, the revisions links are pinned to, the metadata of repositories, scopes and branches, and content published under a key. The safety window protects uploads that no branch refers to yet. The server records when content was read with up to an hour of delay, so a window protects content that was only read for an hour less. A revision within the window keeps its whole history too.
+
+A client that still has a deleted branch can push it again after a run only if it kept the content: by default a client drops file content once the server holds it, and its push then fails without changing the branch. See `cache_payloads` in [the client configuration](lore-cli-config.md).
+
+The report has a line for each repository, and one for each partition that belongs to no repository, such as the content a deleted repository left. Check those lines with `--dry-run` before the first run: content an application stored through the storage API without a repository, and without publishing it under a key, is freed too.
+
+A run stops with an error, and changes nothing, when content it has to keep is missing or can't be read, or when the stores hold content but no repository. Content can be missing after a crash or with a damaged disk, or because `max_size` evicted it. A branch whose first push never finished names a revision the server never held. The report notes it, and the run goes on. Interrupting a run loses no kept content, and the next run completes it. Reclaiming the space copies what is kept within a packfile before the file is emptied, so the disk needs some free space. Back up the stores before the first run: freed content can't be restored.
 
 ## Config-file layering
 
