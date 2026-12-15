@@ -183,6 +183,12 @@ pub struct BranchMergeArgs {
     /// Per-link auto commit message. Takes two values: <path> <message>. Can be specified multiple times.
     #[clap(long = "link-message", num_args = 2, value_names = ["PATH", "MESSAGE"])]
     link_messages: Vec<String>,
+
+    /// Commit the merge as one revision whose only parent is the current branch, so the source
+    /// branch's history isn't kept. Without a message, the commit names the squashed branch and
+    /// revision. Not available for a repository with links.
+    #[clap(long, action)]
+    squash: bool,
 }
 
 #[derive(Args)]
@@ -225,6 +231,12 @@ pub struct BranchMergeStartArgs {
         conflicts_with = "ignore_links"
     )]
     link_messages: Vec<String>,
+
+    /// Commit the merge as one revision whose only parent is the current branch, so the source
+    /// branch's history isn't kept. Without a message, the commit names the squashed branch and
+    /// revision. Not available for a repository with links.
+    #[clap(long, action, conflicts_with = "link")]
+    squash: bool,
 }
 
 #[derive(Args)]
@@ -1252,6 +1264,7 @@ fn handle_branch_merge_start(globals: LoreGlobalArgs, args: &BranchMergeStartArg
         inherit_metadata: LoreArray::from_vec(util::convert_to_lore_string_vec(
             &args.inherit_metadata,
         )),
+        squash: args.squash as u8,
     };
 
     let debug = progress_debug();
@@ -1489,6 +1502,7 @@ pub fn handle_branch_merge(globals: LoreGlobalArgs, args: &BranchMergeArgs) -> u
             ignore_links: false,
             inherit_metadata: args.inherit_metadata.clone(),
             link_messages: args.link_messages.clone(),
+            squash: args.squash,
         };
 
         return handle_branch_merge_start(globals, &sub_args);

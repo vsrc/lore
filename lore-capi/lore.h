@@ -5262,6 +5262,11 @@ typedef struct lore_branch_merge_start_args_t {
   struct lore_string_array_t link_paths;
   // Array of messages corresponding to each link path (parallel array with `link_paths`)
   struct lore_string_array_t link_messages;
+  // Commit the merge as a squash: one revision with the merged tree and the current branch as
+  // its only parent, so it doesn't reach the source branch's history. A commit of the squash
+  // without a message names the squashed branch and revision. Refused for a repository with
+  // links.
+  uint8_t squash;
 } lore_branch_merge_start_args_t;
 
 // Arguments for switching the working directory to a different branch or revision.

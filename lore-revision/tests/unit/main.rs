@@ -60,6 +60,7 @@ mod lock;
 mod lore;
 mod merge;
 mod merge_metadata_inherit;
+mod merge_squash;
 mod metadata;
 mod mutablestore;
 mod nested_repository;

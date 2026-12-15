@@ -724,6 +724,28 @@ async fn commit_with_metadata_in_operation(
     .await
 }
 
+/// The message of a squash merge committed without one. The squash revision doesn't link to the
+/// source branch, so the message names the branch and the revision whose tree the squash merged,
+/// the second parent of `state_staged`.
+async fn squash_message(
+    repository: &Arc<RepositoryContext>,
+    state_staged: &State,
+) -> Result<String, CommitError> {
+    let source = state_staged.parent_other();
+    let state_source = State::deserialize(repository.clone(), source)
+        .await
+        .forward::<CommitError>("deserializing the squashed revision")?;
+    let metadata = state_source
+        .revision_metadata(repository.clone())
+        .await
+        .forward::<CommitError>("reading the squashed revision's metadata")?;
+    let name = crate::branch::display_name(repository.clone(), metadata.branch).await;
+    Ok(format!(
+        "Squash merge of branch {name} at revision {} ({source})",
+        state_source.revision_number()
+    ))
+}
+
 /// Commits the staged revision, then each layer staged beside it.
 ///
 /// A staged revision with nothing to commit while a layer has changes, such as one holding only
@@ -815,11 +837,16 @@ async fn commit_staged_with_layers(
         .await?;
     reject_unmovable_link_mounts(&repository, &state_staged, None).await?;
 
+    let message = if state_staged.is_squash() && options.message.is_empty() {
+        squash_message(&repository, &state_staged).await?
+    } else {
+        options.message.clone()
+    };
     let metadata = build_commit_metadata(
         repository.clone(),
         &state_staged,
         current_branch,
-        options.message.clone(),
+        message,
         keys,
         values,
         formats,
@@ -853,6 +880,13 @@ async fn commit_staged_with_layers(
     // from matching against a `merge_carry` blob below.
     let merge_parent_self = state_staged.parent_self();
     let merge_parent_other = state_staged.parent_other();
+
+    // A squash merge commits the merged tree on its first parent only. The second parent goes
+    // after the carry's parents are captured and before the history weave, which would otherwise
+    // record each merged file's history on the source branch's revisions.
+    if state_staged.is_squash() {
+        state_staged.set_parent_other(Hash::default());
+    }
 
     state_staged.hold_base(state_current.clone());
     let pruned =

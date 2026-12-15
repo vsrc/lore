@@ -339,6 +339,8 @@ bitflags! {
         const CherryPick = 0b1000;
         /// State is a revert operation
         const Revert = 0b10000;
+        /// State is a branch merge to commit as a squash: with its first parent only
+        const Squash = 0b100000;
     }
 }
 bitflagsops!(StateFlags, u32);
@@ -4905,6 +4907,18 @@ impl State {
         self.data_read().flags & StateFlags::Dirty != 0
     }
 
+    /// Whether the state is a branch merge that commits as a squash: a revision holding the
+    /// merged tree with the first parent only, so it doesn't reach the source branch's history.
+    pub fn is_squash(&self) -> bool {
+        self.data_read().flags & StateFlags::Squash != 0
+    }
+
+    /// Marks a staged branch merge to commit as a squash ([`Self::is_squash`]).
+    pub fn set_squash(&self) {
+        let mut data = self.data_write();
+        data.flags |= StateFlags::Squash | StateFlags::Dirty;
+    }
+
     pub fn set_merge(&self) {
         let mut data = self.data_write();
         data.flags |= StateFlags::Merge;
@@ -4946,7 +4960,8 @@ impl State {
         data.flags &= !(StateFlags::Conflict
             | StateFlags::Merge
             | StateFlags::CherryPick
-            | StateFlags::Revert);
+            | StateFlags::Revert
+            | StateFlags::Squash);
     }
 
     /// Registers `block`, which turned dirty, for the next save, and marks the State dirty with

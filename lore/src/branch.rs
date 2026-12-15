@@ -366,6 +366,11 @@ pub struct LoreBranchMergeStartArgs {
     pub link_paths: LoreArray<LoreString>,
     /// Array of messages corresponding to each link path (parallel array with `link_paths`)
     pub link_messages: LoreArray<LoreString>,
+    /// Commit the merge as a squash: one revision with the merged tree and the current branch as
+    /// its only parent, so it doesn't reach the source branch's history. A commit of the squash
+    /// without a message names the squashed branch and revision. Refused for a repository with
+    /// links.
+    pub squash: u8,
 }
 
 /// Begins merging a source branch into the current branch, auto-committing if there are no conflicts.
@@ -445,7 +450,11 @@ fn merge_start_local(
                     .await
                     .forward::<MergeError>("resolving branch")?;
 
-                branch::merge::merge_start(repository, &token, branch.id, options).await
+                if args.squash != 0 {
+                    branch::merge::merge_start_squash(repository, &token, branch.id, options).await
+                } else {
+                    branch::merge::merge_start(repository, &token, branch.id, options).await
+                }
             }
         },
     )

@@ -877,6 +877,9 @@ Merge two branches
 * `--message <MESSAGE>` — Change the message for committing when no conflicts arise from the merge
 * `--inherit-metadata <KEY>` — Carry this metadata key from the source revision onto the merge revision. Repeatable.
   Pass `*` to carry every key that is not reserved to the merge itself. Carries nothing when not given
+* `--squash` — Commit the merge as one revision whose only parent is the current branch, so the source branch's history
+  isn't kept. Without a message, the commit names the squashed branch and revision. Not available for a repository with
+  links
 
 ## `lore branch merge unresolve`
 
@@ -933,6 +936,9 @@ Start a merge process
 * `--ignore-links` — Merge only the main repository, skipping all linked repositories
 * `--inherit-metadata <KEY>` — Carry this metadata key from the source revision onto the merge revision. Repeatable.
   Pass `*` to carry every key that is not reserved to the merge itself. Carries nothing when not given
+* `--squash` — Commit the merge as one revision whose only parent is the current branch, so the source branch's history
+  isn't kept. Without a message, the commit names the squashed branch and revision. Not available for a repository with
+  links
 
 ## `lore branch merge restart`
 
