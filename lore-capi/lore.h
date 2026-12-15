@@ -4086,13 +4086,47 @@ typedef struct lore_branch_delete_preview_event_data_t {
   // Revisions the local store holds on the branch that the remote doesn't: never pushed. They
   // stay on this machine. The count stops at a limit.
   uint64_t unpushed_revisions;
+  // Set where the remote wasn't reached, so the counts are what the local store knows: the
+  // latest is the last one synchronized and the freed bytes aren't known.
+  uint8_t local;
 } lore_branch_delete_preview_event_data_t;
 
 // Event data reported when a branch is deleted.
 typedef struct lore_branch_delete_event_data_t {
   // Name of the deleted branch.
   struct lore_string_t name;
+  // Set where the remote wasn't reached: the branch is gone locally, and the next push or sync
+  // deletes it on the remote.
+  uint8_t queued;
 } lore_branch_delete_event_data_t;
+
+// Event data reported for a recorded delete that a push or a sync didn't carry out.
+typedef struct lore_branch_delete_held_event_data_t {
+  // Name of the branch.
+  struct lore_string_t name;
+  // Why the branch wasn't deleted.
+  struct lore_string_t reason;
+  // Set where the delete was dropped and the branch stays on the remote, clear where the delete
+  // waits for the next push or sync.
+  uint8_t rejected;
+} lore_branch_delete_held_event_data_t;
+
+// Event data reported when a push stops because content it needs is on neither side: the remote
+// collected it after its branch was deleted, and this instance no longer has it.
+typedef struct lore_branch_push_content_gone_event_data_t {
+  // The repository being pushed.
+  lore_repository_id_t repository;
+  // The branch being pushed.
+  lore_branch_id_t branch;
+  // The revision whose content is gone.
+  struct lore_hash_t revision;
+  // The path of a file of the revision whose content is gone, empty where the revision itself
+  // is.
+  struct lore_string_t path;
+  // The local merge that brings in the revision, or zero where no merge does. A squash merge in
+  // its place needs only the merged files, not the revision.
+  struct lore_hash_t merge;
+} lore_branch_push_content_gone_event_data_t;
 
 // An event delivered to a callback. Each variant names a kind of event and
 // carries the data for that event.
@@ -4629,8 +4663,12 @@ enum lore_event_id_t {
   LORE_EVENT_FILE_UNMERGEABLE,
   // What deleting a branch would lose, before it is deleted.
   LORE_EVENT_BRANCH_DELETE_PREVIEW,
-  // A branch was deleted for good.
+  // A branch was deleted for good, or locally with its delete on the remote queued.
   LORE_EVENT_BRANCH_DELETE,
+  // A branch delete made without the remote waits further, or the remote refused it.
+  LORE_EVENT_BRANCH_DELETE_HELD,
+  // A push stopped, as neither the remote nor this instance has content it needs.
+  LORE_EVENT_BRANCH_PUSH_CONTENT_GONE,
 };
 typedef uint32_t lore_event_tag_t;
 
@@ -4901,6 +4939,8 @@ typedef struct lore_event_t {
     struct lore_file_unmergeable_event_data_t file_unmergeable;
     struct lore_branch_delete_preview_event_data_t branch_delete_preview;
     struct lore_branch_delete_event_data_t branch_delete;
+    struct lore_branch_delete_held_event_data_t branch_delete_held;
+    struct lore_branch_push_content_gone_event_data_t branch_push_content_gone;
   };
 } lore_event_t;
 
@@ -5315,6 +5355,12 @@ typedef struct lore_branch_merge_squash_args_t {
   // nothing; the single entry `*` carries every key that is not reserved to the merge itself.
   struct lore_string_array_t inherit_metadata;
 } lore_branch_merge_squash_args_t;
+
+// Arguments for turning a merge that isn't pushed yet into a squash merge.
+typedef struct lore_branch_merge_to_squash_args_t {
+  // The merge to turn into a squash merge. Empty for the latest revision of the current branch.
+  struct lore_string_t revision;
+} lore_branch_merge_to_squash_args_t;
 
 // Arguments for switching the working directory to a different branch or revision.
 typedef struct lore_branch_switch_args_t {
@@ -8333,9 +8379,15 @@ void lore_branch_archive_async(const struct lore_global_args_t *globals,
 // Unlike `lore_branch_archive`, a delete stops the branch from keeping content on the remote: the
 // remote removes the branch, which can't be restored, and content only it reached is no longer
 // kept. The local branch record is archived. With `preview` set in `lore_branch_delete_args_t`
-// the call changes nothing and reports what the delete would lose. The remote is required: with
-// local or offline mode in `lore_global_args_t` the call fails with `LORE_ERROR_CODE_NO_REMOTE`,
-// and a remote that predates the delete fails it with `LORE_ERROR_CODE_NOT_SUPPORTED`.
+// the call changes nothing and reports what the delete would lose. A remote that predates the
+// delete fails it with `LORE_ERROR_CODE_NOT_SUPPORTED`.
+//
+// Where the remote can't be reached, as with local or offline mode in `lore_global_args_t`, the
+// local branch is archived at once and the delete waits for the next `lore_branch_push` or
+// `lore_revision_sync` of the instance. That deletes the branch on the remote once no local change
+// that came from the branch is left to push, and drops the delete where the branch has changed on
+// the remote since the instance last synchronized it. A repository in memory can't hold the
+// delete and fails with `LORE_ERROR_CODE_NO_REMOTE`.
 //
 // The current branch is refused with `LORE_ERROR_CODE_DELETE_CURRENT`, a protected branch with
 // `LORE_ERROR_CODE_DELETE_PROTECTED`, and the default branch or one without a branch point with
@@ -8364,8 +8416,8 @@ void lore_branch_archive_async(const struct lore_global_args_t *globals,
 //
 // | Tag | Data Type | Description |
 // |-----|-----------|-------------|
-// | `LORE_EVENT_BRANCH_DELETE_PREVIEW` | `lore_branch_delete_preview_event_data_t` | Emitted for a preview: the branch's latest on the remote, the revisions only it holds, the estimated bytes the remote frees and the local revisions never pushed |
-// | `LORE_EVENT_BRANCH_DELETE` | `lore_branch_delete_event_data_t` | Emitted once the branch is deleted |
+// | `LORE_EVENT_BRANCH_DELETE_PREVIEW` | `lore_branch_delete_preview_event_data_t` | Emitted for a preview: the branch's latest on the remote, the revisions only it holds, the estimated bytes the remote frees and the local revisions never pushed, and whether the remote was reached |
+// | `LORE_EVENT_BRANCH_DELETE` | `lore_branch_delete_event_data_t` | Emitted once the branch is deleted, with `queued` set where only the local branch is and the delete waits for the next push or sync |
 int32_t lore_branch_delete(const struct lore_global_args_t *globals,
                            const struct lore_branch_delete_args_t *args,
                            struct lore_event_callback_config_t callback);
@@ -8392,8 +8444,8 @@ int32_t lore_branch_delete(const struct lore_global_args_t *globals,
 //
 // | Tag | Data Type | Description |
 // |-----|-----------|-------------|
-// | `LORE_EVENT_BRANCH_DELETE_PREVIEW` | `lore_branch_delete_preview_event_data_t` | Emitted for a preview: the branch's latest on the remote, the revisions only it holds, the estimated bytes the remote frees and the local revisions never pushed |
-// | `LORE_EVENT_BRANCH_DELETE` | `lore_branch_delete_event_data_t` | Emitted once the branch is deleted |
+// | `LORE_EVENT_BRANCH_DELETE_PREVIEW` | `lore_branch_delete_preview_event_data_t` | Emitted for a preview: the branch's latest on the remote, the revisions only it holds, the estimated bytes the remote frees and the local revisions never pushed, and whether the remote was reached |
+// | `LORE_EVENT_BRANCH_DELETE` | `lore_branch_delete_event_data_t` | Emitted once the branch is deleted, with `queued` set where only the local branch is and the delete waits for the next push or sync |
 void lore_branch_delete_async(const struct lore_global_args_t *globals,
                               const struct lore_branch_delete_args_t *args,
                               struct lore_event_callback_config_t callback);
@@ -9049,6 +9101,66 @@ void lore_branch_merge_squash_async(const struct lore_global_args_t *globals,
                                     const struct lore_branch_merge_squash_args_t *args,
                                     struct lore_event_callback_config_t callback);
 
+// Turn a merge on the current branch that isn't pushed yet into a squash merge.
+//
+// The merge is replaced by one revision with the same files and the current branch as its only
+// parent, so that a push of it doesn't need the history it merged, which the remote may have
+// collected with the deleted source branch. Local revisions after the merge are written again on
+// the new one. The working files stay as they are. Refused for a revision that is pushed or isn't
+// a merge, while changes are staged, and for a repository with links.
+//
+// This call does not take a cancel yet.
+//
+// # Events
+//
+// Events are delivered via the callback as `lore_event_t`. Use the `tag` field to identify the event type.
+//
+// ## Standard Events
+//
+// These events are emitted by all interface functions:
+//
+// | Tag | Data Type | Description |
+// |-----|-----------|-------------|
+// | `LORE_EVENT_LOG` | `lore_log_event_data_t` | Diagnostic messages throughout execution |
+// | `LORE_EVENT_COMPLETE` | `lore_complete_event_data_t` | Always emitted at the end; `status` is `0` on success or the error code on failure |
+// | `LORE_EVENT_END` | `lore_end_event_data_t` | Always emitted after `COMPLETE` to signal callback termination |
+//
+// ## Commit Events
+//
+// | Tag | Data Type | Description |
+// |-----|-----------|-------------|
+// | `LORE_EVENT_REVISION_COMMIT_REVISION` | `lore_revision_commit_revision_event_data_t` | Emitted for the squash merge, then for each later revision written again |
+int32_t lore_branch_merge_to_squash(const struct lore_global_args_t *globals,
+                                    const struct lore_branch_merge_to_squash_args_t *args,
+                                    struct lore_event_callback_config_t callback);
+
+// Asynchronous version of `lore_branch_merge_to_squash`.
+//
+// This call does not take a cancel yet.
+//
+// # Events
+//
+// Events are delivered via the callback as `lore_event_t`. Use the `tag` field to identify the event type.
+//
+// ## Standard Events
+//
+// These events are emitted by all interface functions:
+//
+// | Tag | Data Type | Description |
+// |-----|-----------|-------------|
+// | `LORE_EVENT_LOG` | `lore_log_event_data_t` | Diagnostic messages throughout execution |
+// | `LORE_EVENT_COMPLETE` | `lore_complete_event_data_t` | Always emitted at the end; `status` is `0` on success or the error code on failure |
+// | `LORE_EVENT_END` | `lore_end_event_data_t` | Always emitted after `COMPLETE` to signal callback termination |
+//
+// ## Commit Events
+//
+// | Tag | Data Type | Description |
+// |-----|-----------|-------------|
+// | `LORE_EVENT_REVISION_COMMIT_REVISION` | `lore_revision_commit_revision_event_data_t` | Emitted for the squash merge, then for each later revision written again |
+void lore_branch_merge_to_squash_async(const struct lore_global_args_t *globals,
+                                       const struct lore_branch_merge_to_squash_args_t *args,
+                                       struct lore_event_callback_config_t callback);
+
 // Switch to a different branch and update the working directory.
 //
 // This call does not take a cancel yet.
@@ -9258,6 +9370,9 @@ void lore_branch_latest_list_async(const struct lore_global_args_t *globals,
 // | `LORE_EVENT_BRANCH_PUSH_REVISION_PUSH_BEGIN` | `lore_branch_push_revision_push_begin_event_data_t` | Emitted when pushing a revision to the remote begins |
 // | `LORE_EVENT_BRANCH_PUSH_REVISION_PUSH_UPDATE` | `lore_branch_push_revision_push_update_event_data_t` | Emitted with progress updates during revision push |
 // | `LORE_EVENT_BRANCH_PUSH_REVISION_PUSH_END` | `lore_branch_push_revision_push_end_event_data_t` | Emitted when revision push completes |
+// | `LORE_EVENT_BRANCH_PUSH_CONTENT_GONE` | `lore_branch_push_content_gone_event_data_t` | Emitted before the push fails for content that neither the remote nor the local repository has any more, with the local merge that needs it |
+// | `LORE_EVENT_BRANCH_DELETE` | `lore_branch_delete_event_data_t` | Emitted for each branch deleted earlier without the remote, once the remote deletes it |
+// | `LORE_EVENT_BRANCH_DELETE_HELD` | `lore_branch_delete_held_event_data_t` | Emitted for each such branch whose delete waits further, or is dropped because the remote refused it |
 int32_t lore_branch_push(const struct lore_global_args_t *globals,
                          const struct lore_branch_push_args_t *args,
                          struct lore_event_callback_config_t callback);
@@ -9295,6 +9410,9 @@ int32_t lore_branch_push(const struct lore_global_args_t *globals,
 // | `LORE_EVENT_BRANCH_PUSH_REVISION_PUSH_BEGIN` | `lore_branch_push_revision_push_begin_event_data_t` | Emitted when pushing a revision to the remote begins |
 // | `LORE_EVENT_BRANCH_PUSH_REVISION_PUSH_UPDATE` | `lore_branch_push_revision_push_update_event_data_t` | Emitted with progress updates during revision push |
 // | `LORE_EVENT_BRANCH_PUSH_REVISION_PUSH_END` | `lore_branch_push_revision_push_end_event_data_t` | Emitted when revision push completes |
+// | `LORE_EVENT_BRANCH_PUSH_CONTENT_GONE` | `lore_branch_push_content_gone_event_data_t` | Emitted before the push fails for content that neither the remote nor the local repository has any more, with the local merge that needs it |
+// | `LORE_EVENT_BRANCH_DELETE` | `lore_branch_delete_event_data_t` | Emitted for each branch deleted earlier without the remote, once the remote deletes it |
+// | `LORE_EVENT_BRANCH_DELETE_HELD` | `lore_branch_delete_held_event_data_t` | Emitted for each such branch whose delete waits further, or is dropped because the remote refused it |
 void lore_branch_push_async(const struct lore_global_args_t *globals,
                             const struct lore_branch_push_args_t *args,
                             struct lore_event_callback_config_t callback);
@@ -13184,6 +13302,13 @@ void lore_revision_metadata_set_async(const struct lore_global_args_t *globals,
 // | `LORE_EVENT_METADATA` | `lore_metadata_event_data_t` | Emitted for metadata of the auto-merge commit |
 // | `LORE_EVENT_FRAGMENT_WRITE` | `lore_fragment_write_event_data_t` | Emitted for each fragment written during auto-merge commit |
 // | `LORE_EVENT_FILE_STAGE_FILE` | `lore_file_stage_file_event_data_t` | Emitted for each file staged for deletion during merge realization |
+//
+// ## Branch Events
+//
+// | Tag | Data Type | Description |
+// |-----|-----------|-------------|
+// | `LORE_EVENT_BRANCH_DELETE` | `lore_branch_delete_event_data_t` | Emitted for each branch deleted earlier without the remote, once the remote deletes it |
+// | `LORE_EVENT_BRANCH_DELETE_HELD` | `lore_branch_delete_held_event_data_t` | Emitted for each such branch whose delete waits further, or is dropped because the remote refused it |
 int32_t lore_revision_sync(const struct lore_global_args_t *globals,
                            const struct lore_revision_sync_args_t *args,
                            struct lore_event_callback_config_t callback);
@@ -13226,6 +13351,13 @@ int32_t lore_revision_sync(const struct lore_global_args_t *globals,
 // | `LORE_EVENT_METADATA` | `lore_metadata_event_data_t` | Emitted for metadata of the auto-merge commit |
 // | `LORE_EVENT_FRAGMENT_WRITE` | `lore_fragment_write_event_data_t` | Emitted for each fragment written during auto-merge commit |
 // | `LORE_EVENT_FILE_STAGE_FILE` | `lore_file_stage_file_event_data_t` | Emitted for each file staged for deletion during merge realization |
+//
+// ## Branch Events
+//
+// | Tag | Data Type | Description |
+// |-----|-----------|-------------|
+// | `LORE_EVENT_BRANCH_DELETE` | `lore_branch_delete_event_data_t` | Emitted for each branch deleted earlier without the remote, once the remote deletes it |
+// | `LORE_EVENT_BRANCH_DELETE_HELD` | `lore_branch_delete_held_event_data_t` | Emitted for each such branch whose delete waits further, or is dropped because the remote refused it |
 void lore_revision_sync_async(const struct lore_global_args_t *globals,
                               const struct lore_revision_sync_args_t *args,
                               struct lore_event_callback_config_t callback);

@@ -69,6 +69,7 @@ renders as a trailing separator, which the whitespace hook rejects — write the
 * [`lore branch merge abort`↴](#lore-branch-merge-abort)
 * [`lore branch merge conflicts`↴](#lore-branch-merge-conflicts)
 * [`lore branch merge conflicts list`↴](#lore-branch-merge-conflicts-list)
+* [`lore branch merge to-squash`↴](#lore-branch-merge-to-squash)
 * [`lore branch diff`↴](#lore-branch-diff)
 * [`lore branch archive`↴](#lore-branch-archive)
 * [`lore branch delete`↴](#lore-branch-delete)
@@ -867,6 +868,7 @@ Merge two branches
 * `resolve` — Resolves the merge
 * `abort` — Abort a merge process
 * `conflicts` — Conflicts held by the merge in progress
+* `to-squash` — Turn a merge that isn't pushed yet into a squash merge
 
 ###### **Arguments:**
 
@@ -1030,6 +1032,20 @@ List every conflict the merge still holds
 
 **Usage:** `lore branch merge conflicts list`
 
+## `lore branch merge to-squash`
+
+Turn a merge that isn't pushed yet into a squash merge
+
+The merge is replaced by one commit with the same files, whose only parent is the current branch. A push of it needs
+only the merged files, not the older versions of them in the history of the branch it merged. Later local commits are
+kept on top of it.
+
+**Usage:** `lore branch merge to-squash [OPTIONS] [revision]`
+
+###### **Arguments:**
+
+* `<revision>` — The merge to turn into a squash merge, the latest revision if not given
+
 ## `lore branch diff`
 
 Diff two branches using the common ancestor base revision Will calculate the set of changes between source branch latest
@@ -1075,6 +1091,9 @@ Archive an existing branch
 ## `lore branch delete`
 
 Delete a branch for good: it stops keeping content on the server. Asks first if it has revisions no other branch holds
+
+Without the server, the branch is deleted on this machine at once, and the next push or sync deletes it on the server,
+after the changes taken from it are pushed. If it has changed on the server since the last sync, it stays there.
 
 **Usage:** `lore branch delete [OPTIONS] <branch>`
 

@@ -73,6 +73,9 @@ pub type LoreFileResetCountData = lore_revision::file::reset::LoreFileResetCount
 pub type LoreFileUnstageCountData = lore_revision::file::unstage::LoreFileUnstageCountData;
 pub type LoreFileAuditEventData = lore_revision::file::audit::LoreFileAuditEventData;
 pub type LoreScopeEventData = lore_revision::scope::remote::LoreScopeEventData;
+pub type LoreBranchDeleteEventData = lore_revision::branch::delete::LoreBranchDeleteEventData;
+pub type LoreBranchDeleteHeldEventData =
+    lore_revision::branch::delete::queue::LoreBranchDeleteHeldEventData;
 pub type LoreBranchScopeEventData = lore_revision::branch::scope_report::LoreBranchScopeEventData;
 pub type LoreFileAuditOutcome = lore_revision::file::audit::LoreFileAuditOutcome;
 pub type LorePathIgnoreEventData = lore_revision::path::LorePathIgnoreEventData;
@@ -957,9 +960,15 @@ pub type LoreBranchDeleteArgs = crate::branch::LoreBranchDeleteArgs;
 /// Unlike `lore_branch_archive`, a delete stops the branch from keeping content on the remote: the
 /// remote removes the branch, which can't be restored, and content only it reached is no longer
 /// kept. The local branch record is archived. With `preview` set in `lore_branch_delete_args_t`
-/// the call changes nothing and reports what the delete would lose. The remote is required: with
-/// local or offline mode in `lore_global_args_t` the call fails with `LORE_ERROR_CODE_NO_REMOTE`,
-/// and a remote that predates the delete fails it with `LORE_ERROR_CODE_NOT_SUPPORTED`.
+/// the call changes nothing and reports what the delete would lose. A remote that predates the
+/// delete fails it with `LORE_ERROR_CODE_NOT_SUPPORTED`.
+///
+/// Where the remote can't be reached, as with local or offline mode in `lore_global_args_t`, the
+/// local branch is archived at once and the delete waits for the next `lore_branch_push` or
+/// `lore_revision_sync` of the instance. That deletes the branch on the remote once no local change
+/// that came from the branch is left to push, and drops the delete where the branch has changed on
+/// the remote since the instance last synchronized it. A repository in memory can't hold the
+/// delete and fails with `LORE_ERROR_CODE_NO_REMOTE`.
 ///
 /// The current branch is refused with `LORE_ERROR_CODE_DELETE_CURRENT`, a protected branch with
 /// `LORE_ERROR_CODE_DELETE_PROTECTED`, and the default branch or one without a branch point with
@@ -988,8 +997,8 @@ pub type LoreBranchDeleteArgs = crate::branch::LoreBranchDeleteArgs;
 ///
 /// | Tag | Data Type | Description |
 /// |-----|-----------|-------------|
-/// | `LORE_EVENT_BRANCH_DELETE_PREVIEW` | `lore_branch_delete_preview_event_data_t` | Emitted for a preview: the branch's latest on the remote, the revisions only it holds, the estimated bytes the remote frees and the local revisions never pushed |
-/// | `LORE_EVENT_BRANCH_DELETE` | `lore_branch_delete_event_data_t` | Emitted once the branch is deleted |
+/// | `LORE_EVENT_BRANCH_DELETE_PREVIEW` | `lore_branch_delete_preview_event_data_t` | Emitted for a preview: the branch's latest on the remote, the revisions only it holds, the estimated bytes the remote frees and the local revisions never pushed, and whether the remote was reached |
+/// | `LORE_EVENT_BRANCH_DELETE` | `lore_branch_delete_event_data_t` | Emitted once the branch is deleted, with `queued` set where only the local branch is and the delete waits for the next push or sync |
 #[unsafe(no_mangle)]
 pub extern "C" fn lore_branch_delete(
     globals: &LoreGlobalArgs,
@@ -1021,8 +1030,8 @@ pub extern "C" fn lore_branch_delete(
 ///
 /// | Tag | Data Type | Description |
 /// |-----|-----------|-------------|
-/// | `LORE_EVENT_BRANCH_DELETE_PREVIEW` | `lore_branch_delete_preview_event_data_t` | Emitted for a preview: the branch's latest on the remote, the revisions only it holds, the estimated bytes the remote frees and the local revisions never pushed |
-/// | `LORE_EVENT_BRANCH_DELETE` | `lore_branch_delete_event_data_t` | Emitted once the branch is deleted |
+/// | `LORE_EVENT_BRANCH_DELETE_PREVIEW` | `lore_branch_delete_preview_event_data_t` | Emitted for a preview: the branch's latest on the remote, the revisions only it holds, the estimated bytes the remote frees and the local revisions never pushed, and whether the remote was reached |
+/// | `LORE_EVENT_BRANCH_DELETE` | `lore_branch_delete_event_data_t` | Emitted once the branch is deleted, with `queued` set where only the local branch is and the delete waits for the next push or sync |
 #[unsafe(no_mangle)]
 pub extern "C" fn lore_branch_delete_async(
     globals: &LoreGlobalArgs,
@@ -1820,6 +1829,78 @@ pub extern "C" fn lore_branch_merge_squash_async(
     run_asynchronously(globals, args, callback, dispatch_command);
 }
 
+pub type LoreBranchMergeToSquashArgs = crate::branch::LoreBranchMergeToSquashArgs;
+
+/// Turn a merge on the current branch that isn't pushed yet into a squash merge.
+///
+/// The merge is replaced by one revision with the same files and the current branch as its only
+/// parent, so that a push of it doesn't need the history it merged, which the remote may have
+/// collected with the deleted source branch. Local revisions after the merge are written again on
+/// the new one. The working files stay as they are. Refused for a revision that is pushed or isn't
+/// a merge, while changes are staged, and for a repository with links.
+///
+/// This call does not take a cancel yet.
+///
+/// # Events
+///
+/// Events are delivered via the callback as `lore_event_t`. Use the `tag` field to identify the event type.
+///
+/// ## Standard Events
+///
+/// These events are emitted by all interface functions:
+///
+/// | Tag | Data Type | Description |
+/// |-----|-----------|-------------|
+/// | `LORE_EVENT_LOG` | `lore_log_event_data_t` | Diagnostic messages throughout execution |
+/// | `LORE_EVENT_COMPLETE` | `lore_complete_event_data_t` | Always emitted at the end; `status` is `0` on success or the error code on failure |
+/// | `LORE_EVENT_END` | `lore_end_event_data_t` | Always emitted after `COMPLETE` to signal callback termination |
+///
+/// ## Commit Events
+///
+/// | Tag | Data Type | Description |
+/// |-----|-----------|-------------|
+/// | `LORE_EVENT_REVISION_COMMIT_REVISION` | `lore_revision_commit_revision_event_data_t` | Emitted for the squash merge, then for each later revision written again |
+#[unsafe(no_mangle)]
+pub extern "C" fn lore_branch_merge_to_squash(
+    globals: &LoreGlobalArgs,
+    args: &LoreBranchMergeToSquashArgs,
+    callback: LoreEventCallbackConfig,
+) -> i32 {
+    run_synchronously(globals, args, callback, run_command)
+}
+
+/// Asynchronous version of `lore_branch_merge_to_squash`.
+///
+/// This call does not take a cancel yet.
+///
+/// # Events
+///
+/// Events are delivered via the callback as `lore_event_t`. Use the `tag` field to identify the event type.
+///
+/// ## Standard Events
+///
+/// These events are emitted by all interface functions:
+///
+/// | Tag | Data Type | Description |
+/// |-----|-----------|-------------|
+/// | `LORE_EVENT_LOG` | `lore_log_event_data_t` | Diagnostic messages throughout execution |
+/// | `LORE_EVENT_COMPLETE` | `lore_complete_event_data_t` | Always emitted at the end; `status` is `0` on success or the error code on failure |
+/// | `LORE_EVENT_END` | `lore_end_event_data_t` | Always emitted after `COMPLETE` to signal callback termination |
+///
+/// ## Commit Events
+///
+/// | Tag | Data Type | Description |
+/// |-----|-----------|-------------|
+/// | `LORE_EVENT_REVISION_COMMIT_REVISION` | `lore_revision_commit_revision_event_data_t` | Emitted for the squash merge, then for each later revision written again |
+#[unsafe(no_mangle)]
+pub extern "C" fn lore_branch_merge_to_squash_async(
+    globals: &LoreGlobalArgs,
+    args: &LoreBranchMergeToSquashArgs,
+    callback: LoreEventCallbackConfig,
+) {
+    run_asynchronously(globals, args, callback, dispatch_command);
+}
+
 pub type LoreBranchSwitchArgs = crate::branch::LoreBranchSwitchArgs;
 
 /// Switch to a different branch and update the working directory.
@@ -2067,6 +2148,9 @@ pub type LoreBranchPushArgs = crate::branch::LoreBranchPushArgs;
 /// | `LORE_EVENT_BRANCH_PUSH_REVISION_PUSH_BEGIN` | `lore_branch_push_revision_push_begin_event_data_t` | Emitted when pushing a revision to the remote begins |
 /// | `LORE_EVENT_BRANCH_PUSH_REVISION_PUSH_UPDATE` | `lore_branch_push_revision_push_update_event_data_t` | Emitted with progress updates during revision push |
 /// | `LORE_EVENT_BRANCH_PUSH_REVISION_PUSH_END` | `lore_branch_push_revision_push_end_event_data_t` | Emitted when revision push completes |
+/// | `LORE_EVENT_BRANCH_PUSH_CONTENT_GONE` | `lore_branch_push_content_gone_event_data_t` | Emitted before the push fails for content that neither the remote nor the local repository has any more, with the local merge that needs it |
+/// | `LORE_EVENT_BRANCH_DELETE` | `lore_branch_delete_event_data_t` | Emitted for each branch deleted earlier without the remote, once the remote deletes it |
+/// | `LORE_EVENT_BRANCH_DELETE_HELD` | `lore_branch_delete_held_event_data_t` | Emitted for each such branch whose delete waits further, or is dropped because the remote refused it |
 #[unsafe(no_mangle)]
 pub extern "C" fn lore_branch_push(
     globals: &LoreGlobalArgs,
@@ -2109,6 +2193,9 @@ pub extern "C" fn lore_branch_push(
 /// | `LORE_EVENT_BRANCH_PUSH_REVISION_PUSH_BEGIN` | `lore_branch_push_revision_push_begin_event_data_t` | Emitted when pushing a revision to the remote begins |
 /// | `LORE_EVENT_BRANCH_PUSH_REVISION_PUSH_UPDATE` | `lore_branch_push_revision_push_update_event_data_t` | Emitted with progress updates during revision push |
 /// | `LORE_EVENT_BRANCH_PUSH_REVISION_PUSH_END` | `lore_branch_push_revision_push_end_event_data_t` | Emitted when revision push completes |
+/// | `LORE_EVENT_BRANCH_PUSH_CONTENT_GONE` | `lore_branch_push_content_gone_event_data_t` | Emitted before the push fails for content that neither the remote nor the local repository has any more, with the local merge that needs it |
+/// | `LORE_EVENT_BRANCH_DELETE` | `lore_branch_delete_event_data_t` | Emitted for each branch deleted earlier without the remote, once the remote deletes it |
+/// | `LORE_EVENT_BRANCH_DELETE_HELD` | `lore_branch_delete_held_event_data_t` | Emitted for each such branch whose delete waits further, or is dropped because the remote refused it |
 #[unsafe(no_mangle)]
 pub extern "C" fn lore_branch_push_async(
     globals: &LoreGlobalArgs,
@@ -6848,6 +6935,13 @@ pub type LoreRevisionSyncArgs = crate::revision::LoreRevisionSyncArgs;
 /// | `LORE_EVENT_METADATA` | `lore_metadata_event_data_t` | Emitted for metadata of the auto-merge commit |
 /// | `LORE_EVENT_FRAGMENT_WRITE` | `lore_fragment_write_event_data_t` | Emitted for each fragment written during auto-merge commit |
 /// | `LORE_EVENT_FILE_STAGE_FILE` | `lore_file_stage_file_event_data_t` | Emitted for each file staged for deletion during merge realization |
+///
+/// ## Branch Events
+///
+/// | Tag | Data Type | Description |
+/// |-----|-----------|-------------|
+/// | `LORE_EVENT_BRANCH_DELETE` | `lore_branch_delete_event_data_t` | Emitted for each branch deleted earlier without the remote, once the remote deletes it |
+/// | `LORE_EVENT_BRANCH_DELETE_HELD` | `lore_branch_delete_held_event_data_t` | Emitted for each such branch whose delete waits further, or is dropped because the remote refused it |
 #[unsafe(no_mangle)]
 pub extern "C" fn lore_revision_sync(
     globals: &LoreGlobalArgs,
@@ -6895,6 +6989,13 @@ pub extern "C" fn lore_revision_sync(
 /// | `LORE_EVENT_METADATA` | `lore_metadata_event_data_t` | Emitted for metadata of the auto-merge commit |
 /// | `LORE_EVENT_FRAGMENT_WRITE` | `lore_fragment_write_event_data_t` | Emitted for each fragment written during auto-merge commit |
 /// | `LORE_EVENT_FILE_STAGE_FILE` | `lore_file_stage_file_event_data_t` | Emitted for each file staged for deletion during merge realization |
+///
+/// ## Branch Events
+///
+/// | Tag | Data Type | Description |
+/// |-----|-----------|-------------|
+/// | `LORE_EVENT_BRANCH_DELETE` | `lore_branch_delete_event_data_t` | Emitted for each branch deleted earlier without the remote, once the remote deletes it |
+/// | `LORE_EVENT_BRANCH_DELETE_HELD` | `lore_branch_delete_held_event_data_t` | Emitted for each such branch whose delete waits further, or is dropped because the remote refused it |
 #[unsafe(no_mangle)]
 pub extern "C" fn lore_revision_sync_async(
     globals: &LoreGlobalArgs,

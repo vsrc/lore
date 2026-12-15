@@ -34,6 +34,7 @@ use crate::branch::LoreBranchProtectEventData;
 use crate::branch::LoreBranchUnprotectEventData;
 use crate::branch::delete::LoreBranchDeleteEventData;
 use crate::branch::delete::LoreBranchDeletePreviewEventData;
+use crate::branch::delete::queue::LoreBranchDeleteHeldEventData;
 use crate::branch::info::LoreBranchInfoEventData;
 use crate::branch::latest::LoreBranchLatestListEntryEventData;
 use crate::branch::merge::LoreBranchMergeAbortBeginEventData;
@@ -66,6 +67,7 @@ use crate::branch::push::LoreBranchPushRevisionPushUpdateEventData;
 use crate::branch::push::LoreBranchPushRevisionUpdateBeginEventData;
 use crate::branch::push::LoreBranchPushRevisionUpdateEndEventData;
 use crate::branch::push::LoreBranchPushStatsEventData;
+use crate::branch::push::recover::LoreBranchPushContentGoneEventData;
 use crate::branch::reset::LoreBranchResetEventData;
 use crate::branch::scope_report::LoreBranchScopeEventData;
 use crate::commit::LoreRevisionCommitBeginEventData;
@@ -1413,8 +1415,12 @@ pub enum LoreEvent {
     FileUnmergeable(LoreFileUnmergeableEventData),
     /// What deleting a branch would lose, before it is deleted.
     BranchDeletePreview(LoreBranchDeletePreviewEventData),
-    /// A branch was deleted for good.
+    /// A branch was deleted for good, or locally with its delete on the remote queued.
     BranchDelete(LoreBranchDeleteEventData),
+    /// A branch delete made without the remote waits further, or the remote refused it.
+    BranchDeleteHeld(LoreBranchDeleteHeldEventData),
+    /// A push stopped, as neither the remote nor this instance has content it needs.
+    BranchPushContentGone(LoreBranchPushContentGoneEventData),
 }
 
 /// Encodes as the event it refers to, so that a sender can encode an event it only borrows.

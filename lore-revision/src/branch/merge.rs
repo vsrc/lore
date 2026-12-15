@@ -109,6 +109,7 @@ use crate::util::request_tracker::StoreRequestTracker;
 use crate::util::serde::u8_as_bool;
 
 mod carry;
+pub mod to_squash;
 
 /// Data for the event sent when a branch merge starts.
 #[repr(C)]

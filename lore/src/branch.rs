@@ -35,6 +35,7 @@ use crate::call::repository_call_read;
 use crate::call::repository_call_write;
 use crate::call_delegation::dispatch_call;
 use crate::interface::Context;
+use crate::interface::Hash;
 use crate::interface::LoreString;
 use crate::util::path_messages;
 
@@ -518,6 +519,80 @@ fn merge_squash_local(
                 .forward::<MergeError>("resolving branch")?;
 
             branch::merge::merge_start_squash(repository, &token, branch.id, options).await
+        },
+    )
+}
+
+#[repr(C)]
+#[derive(
+    Debug, Clone, PartialEq, LoreArgs, bitcode::Encode, bitcode::Decode, lore_macro::WireSchema,
+)]
+#[handler(merge_to_squash_local)]
+/// Arguments for turning a merge that isn't pushed yet into a squash merge.
+pub struct LoreBranchMergeToSquashArgs {
+    /// The merge to turn into a squash merge. Empty for the latest revision of the current branch.
+    pub revision: LoreString,
+}
+
+/// Turns a merge on the current branch that isn't pushed yet into a squash merge.
+///
+/// The merge is replaced by one revision with the same files and the current branch as its only
+/// parent, so that a push of it doesn't need the history it merged, which the remote may have
+/// collected with the deleted source branch. Local revisions after the merge are written again on
+/// the new one. The working files stay as they are. Refused for a revision that is pushed or isn't a
+/// merge, while changes are staged, and for a repository with links.
+///
+/// # Events
+///
+/// ## Standard Events
+///
+/// These events are emitted by all interface functions:
+///
+/// | Event | Description |
+/// |-------|-------------|
+/// | [`LoreEvent::Log`](crate::interface::LoreEvent::Log) | Diagnostic messages throughout execution |
+/// | [`LoreEvent::Complete`](crate::interface::LoreEvent::Complete) | Always emitted at the end; `status` is `0` on success or the error code on failure |
+/// | [`LoreEvent::End`](crate::interface::LoreEvent::End) | Always emitted after `Complete` to signal callback termination |
+///
+/// ## Commit Events
+///
+/// | Event | Description |
+/// |-------|-------------|
+/// | [`LoreEvent::RevisionCommitRevision`](crate::interface::LoreEvent::RevisionCommitRevision) | Emitted for the squash merge, then for each later revision written again |
+pub fn merge_to_squash(
+    globals: LoreGlobalArgs,
+    args: LoreBranchMergeToSquashArgs,
+    callback: LoreEventCallback,
+) -> impl Future<Output = i32> {
+    dispatch_call(globals, args, callback, merge_to_squash_local)
+}
+
+fn merge_to_squash_local(
+    globals: LoreGlobalArgs,
+    args: LoreBranchMergeToSquashArgs,
+    callback: LoreEventCallback,
+) -> impl Future<Output = i32> {
+    repository_call_write(
+        globals,
+        callback,
+        args,
+        merge_to_squash,
+        move |repository, token, args| async move {
+            let merge = if args.revision.is_empty() {
+                Hash::default()
+            } else {
+                lore_revision::revision::resolve_in_branch(
+                    repository.clone(),
+                    args.revision.as_str(),
+                    execution_context().globals().search_location(),
+                )
+                .await
+                .forward::<MergeError>("resolving the merge")?
+                .revision
+            };
+            branch::merge::to_squash::merge_to_squash(repository, &token, merge)
+                .await
+                .map(drop)
         },
     )
 }
@@ -1073,6 +1148,9 @@ pub struct LoreBranchPushArgs {
 /// | [`LoreEvent::BranchPushRevisionPushUpdate`](crate::interface::LoreEvent::BranchPushRevisionPushUpdate) | Emitted with progress updates during revision push |
 /// | [`LoreEvent::BranchPushRevisionPushEnd`](crate::interface::LoreEvent::BranchPushRevisionPushEnd) | Emitted when revision push completes |
 /// | [`LoreEvent::BranchPushStats`](crate::interface::LoreEvent::BranchPushStats) | Emitted once when the push finishes, with fragment dedup/copy/upload totals for the whole push. Requires `stats >= 1` on the global arguments |
+/// | [`LoreEvent::BranchPushContentGone`](crate::interface::LoreEvent::BranchPushContentGone) | Emitted before the push fails for content that neither the remote nor the local repository has any more, with the local merge that needs it |
+/// | [`LoreEvent::BranchDelete`](crate::interface::LoreEvent::BranchDelete) | Emitted for each branch deleted earlier without the remote, once the remote deletes it |
+/// | [`LoreEvent::BranchDeleteHeld`](crate::interface::LoreEvent::BranchDeleteHeld) | Emitted for each such branch whose delete waits further, or is dropped because the remote refused it |
 pub fn push(
     globals: LoreGlobalArgs,
     args: LoreBranchPushArgs,
@@ -1113,7 +1191,20 @@ async fn push_impl(
     // Push is never local
     repository.set_disable_upload(false);
 
-    lore_revision::branch::push::push_boxed(repository, token, options).await
+    lore_revision::branch::push::push_boxed(repository.clone(), token, options).await?;
+    replay_deletes(repository, token).await;
+    Ok(())
+}
+
+/// Sends the branch deletes made without the remote, after a push or a sync went through. A queue
+/// that can't be read or written is a warning: the push or sync itself succeeded.
+pub(crate) async fn replay_deletes(
+    repository: Arc<RepositoryContext>,
+    token: &RepositoryWriteToken,
+) {
+    if let Err(err) = Box::pin(branch::delete::queue::replay(repository, token)).await {
+        lore_warn!("The queued branch deletes weren't sent: {err}");
+    }
 }
 
 #[repr(C)]
@@ -1446,8 +1537,13 @@ pub struct LoreBranchDeleteArgs {
 ///
 /// Unlike an archive, a delete stops the branch from keeping content on the remote: the remote
 /// removes the branch, which can't be restored, and content only it reached is no longer kept. The
-/// local branch record is archived. The remote is required: with `--local` or `--offline` the call
-/// fails with `NoRemote`, and a remote that predates the delete fails it with `NotSupported`.
+/// local branch record is archived. A remote that predates the delete fails it with `NotSupported`.
+///
+/// Where the remote can't be reached, as with `--local` or `--offline`, the local branch is
+/// archived at once and the delete waits for the next push or sync of the instance. That deletes
+/// the branch on the remote once no local change that came from the branch is left to push, and
+/// drops the delete where the branch has changed on the remote since the instance last
+/// synchronized it. A repository in memory can't hold the delete and fails with `NoRemote`.
 ///
 /// The current branch is refused with `DeleteCurrent`, a protected branch with `DeleteProtected`,
 /// and the default branch or one without a branch point with `DeleteDefault`. A delete whose
@@ -1470,8 +1566,8 @@ pub struct LoreBranchDeleteArgs {
 ///
 /// | Event | Description |
 /// |-------|-------------|
-/// | [`LoreEvent::BranchDeletePreview`](crate::interface::LoreEvent::BranchDeletePreview) | Emitted for a preview: the branch's latest on the remote, the revisions only it holds, the estimated bytes the remote frees and the local revisions never pushed |
-/// | [`LoreEvent::BranchDelete`](crate::interface::LoreEvent::BranchDelete) | Emitted once the branch is deleted |
+/// | [`LoreEvent::BranchDeletePreview`](crate::interface::LoreEvent::BranchDeletePreview) | Emitted for a preview: the branch's latest on the remote, the revisions only it holds, the estimated bytes the remote frees and the local revisions never pushed, and whether the remote was reached |
+/// | [`LoreEvent::BranchDelete`](crate::interface::LoreEvent::BranchDelete) | Emitted once the branch is deleted, with `queued` set where only the local branch is and the delete waits for the next push or sync |
 pub fn delete(
     globals: LoreGlobalArgs,
     args: LoreBranchDeleteArgs,
@@ -1490,20 +1586,27 @@ fn delete_local(
         callback,
         args,
         delete,
-        |repository, _token, args| delete_impl(repository, args),
+        |repository, token, args| async move { delete_impl(repository, &token, args).await },
     )
 }
 
 #[lore_macro::test_pub]
 async fn delete_impl(
     repository: Arc<RepositoryContext>,
+    token: &RepositoryWriteToken,
     args: LoreBranchDeleteArgs,
 ) -> Result<(), BranchError> {
     if args.preview != 0 {
         branch::delete::preview(repository, args.branch.as_str()).await?;
         return Ok(());
     }
-    branch::delete::delete(repository, args.branch.as_str(), args.expected_latest).await
+    branch::delete::delete(
+        repository,
+        token,
+        args.branch.as_str(),
+        args.expected_latest,
+    )
+    .await
 }
 
 /// A layer or link is a separate repository owning its own branch lifecycle, and

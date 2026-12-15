@@ -34,6 +34,7 @@ use lore::interface::LoreBranchMergeResolveTheirsArgs;
 use lore::interface::LoreBranchMergeRestartArgs;
 use lore::interface::LoreBranchMergeSquashArgs;
 use lore::interface::LoreBranchMergeStartArgs;
+use lore::interface::LoreBranchMergeToSquashArgs;
 use lore::interface::LoreBranchMergeUnresolveArgs;
 use lore::interface::LoreBranchProtectArgs;
 use lore::interface::LoreBranchPushArgs;
@@ -445,6 +446,20 @@ pub enum BranchMergeCommands {
 
     /// Conflicts held by the merge in progress
     Conflicts(BranchMergeConflictsArgs),
+
+    /// Turn a merge that isn't pushed yet into a squash merge
+    ///
+    /// The merge is replaced by one commit with the same files, whose only parent is the current
+    /// branch. A push of it needs only the merged files, not the older versions of them in the
+    /// history of the branch it merged. Later local commits are kept on top of it.
+    ToSquash(BranchMergeToSquashArgs),
+}
+
+#[derive(Args)]
+pub struct BranchMergeToSquashArgs {
+    /// The merge to turn into a squash merge, the latest revision if not given
+    #[clap(value_name = "revision")]
+    revision: Option<String>,
 }
 
 #[derive(Args)]
@@ -513,6 +528,10 @@ pub enum BranchCommands {
 
     /// Delete a branch for good: it stops keeping content on the server. Asks first if it has
     /// revisions no other branch holds
+    ///
+    /// Without the server, the branch is deleted on this machine at once, and the next push or sync
+    /// deletes it on the server, after the changes taken from it are pushed. If it has changed on
+    /// the server since the last sync, it stays there.
     Delete(BranchDeleteArgs),
 
     /// Reset local latest pointer for a branch
@@ -947,7 +966,109 @@ impl FragmentProgress {
     }
 }
 
+/// Pushes the branch. Where the push needs older versions of files that are gone, because a local
+/// merge brings them in and the branch it merged was deleted on the server, offers to turn the
+/// merge into a squash merge, and then pushes again.
 pub fn handle_branch_push(globals: LoreGlobalArgs, args: &BranchPushArgs) -> u8 {
+    loop {
+        let gone = Arc::new(Mutex::new(None));
+        let status = push_branch(globals.clone(), args, gone.clone());
+        let Some(gone) = gone.lock().take() else {
+            return status;
+        };
+        for line in content_gone_report(&gone) {
+            println!("{line}");
+        }
+        let interactive =
+            !config().non_interactive && std::io::IsTerminal::is_terminal(&std::io::stdin());
+        if gone.merge.is_zero() || !interactive {
+            return status;
+        }
+        print!("Turn the merge into a squash merge and push again? [y/N] ");
+        let _ = std::io::Write::flush(&mut std::io::stdout());
+        let mut answer = String::new();
+        if crate::util::read_line_with_editing(&mut answer).is_err() || !delete_confirmed(&answer) {
+            return status;
+        }
+        let converted = handle_branch_merge_to_squash(globals.clone(), &gone.merge.to_string());
+        if converted != 0 {
+            return converted;
+        }
+    }
+}
+
+/// What a push found gone on both sides.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ContentGone {
+    /// The revision whose content is gone.
+    pub revision: Hash,
+    /// The file whose content is gone, empty where the revision itself is.
+    pub path: String,
+    /// The local merge that needs it, or zero.
+    pub merge: Hash,
+}
+
+/// The lines `lore push` prints about content that is gone.
+pub fn content_gone_report(gone: &ContentGone) -> Vec<String> {
+    let ContentGone {
+        revision,
+        path,
+        merge,
+    } = gone;
+    let what = if path.is_empty() {
+        format!("Revision {revision}")
+    } else {
+        format!("The content of {path} at revision {revision}")
+    };
+    let mut lines = vec![
+        format!("{what} is needed for this push, but is gone."),
+        "The server freed it after its branch was deleted, and it is neither in the local store \
+         nor unchanged in the project folder."
+            .to_string(),
+    ];
+    if !merge.is_zero() {
+        lines.push(format!(
+            "The merge {merge} keeps that history. A squash merge keeps only the merged files, \
+             which can still be pushed."
+        ));
+        lines.push(format!(
+            "To turn it into one: lore branch merge to-squash {merge}"
+        ));
+    }
+    lines
+}
+
+fn handle_branch_merge_to_squash(globals: LoreGlobalArgs, revision: &str) -> u8 {
+    let dry_run = globals.dry_run();
+    let args = LoreBranchMergeToSquashArgs {
+        revision: revision.into(),
+    };
+    let callback = output_formatter().unwrap_or(Some(
+        (Box::new(move |event: &LoreEvent| match event {
+            LoreEvent::RevisionCommitRevision(data) => {
+                println!(
+                    "Rewrote revision {} -> {}",
+                    data.revision_number, data.revision
+                );
+            }
+            LoreEvent::Complete(data) if data.status == 0 && dry_run => {
+                println!("Would turn the merge into a squash merge");
+            }
+            LoreEvent::Maintenance(data) => {
+                util::handle_maintenance_event(data);
+            }
+            _ => (),
+        }) as EventCallbackFn)
+            .with_defaults(),
+    ));
+    run_command(globals, args.into(), callback) as u8
+}
+
+fn push_branch(
+    globals: LoreGlobalArgs,
+    args: &BranchPushArgs,
+    gone: Arc<Mutex<Option<ContentGone>>>,
+) -> u8 {
     let response_message = Arc::new(Mutex::new(String::new()));
     // Reported once the push succeeds: a push that finds the remote past its revision can still
     // fail as diverged.
@@ -1144,6 +1265,18 @@ pub fn handle_branch_push(globals: LoreGlobalArgs, args: &BranchPushArgs) -> u8 
                 }
             LoreEvent::Maintenance(data) => {
                 util::handle_maintenance_event(data);
+            }
+            LoreEvent::BranchDelete(_) | LoreEvent::BranchDeleteHeld(_) => {
+                if let Some(line) = queued_delete_report(event) {
+                    println!("{line}");
+                }
+            }
+            LoreEvent::BranchPushContentGone(data) => {
+                *gone.lock() = Some(ContentGone {
+                    revision: data.revision,
+                    path: data.path.to_string(),
+                    merge: data.merge,
+                });
             }
             _ => (),
         }) as EventCallbackFn)
@@ -1561,6 +1694,12 @@ pub fn handle_branch_merge(globals: LoreGlobalArgs, args: &BranchMergeArgs) -> u
         }
         BranchMergeCommands::Conflicts(sub_args) => {
             return handle_branch_merge_conflicts(globals, sub_args);
+        }
+        BranchMergeCommands::ToSquash(sub_args) => {
+            return handle_branch_merge_to_squash(
+                globals,
+                sub_args.revision.as_deref().unwrap_or_default(),
+            );
         }
     }
 }
@@ -2032,6 +2171,8 @@ pub struct DeleteFindings {
     pub freed_bytes: u64,
     /// Local revisions that were never pushed.
     pub unpushed_revisions: u64,
+    /// Whether the server wasn't reached, so the counts are what this machine knows.
+    pub local: bool,
 }
 
 /// What `lore branch delete` does after the preview.
@@ -2057,7 +2198,18 @@ fn revisions(count: u64) -> String {
 /// The lines `lore branch delete` prints about `findings` of the branch `name`.
 pub fn delete_report(name: &str, findings: &DeleteFindings) -> Vec<String> {
     let mut lines = Vec::new();
-    if findings.unmerged_revisions > 0 {
+    if findings.local {
+        lines.push(
+            "The server can't be reached, so this is what this machine knows of the branch."
+                .to_string(),
+        );
+    }
+    if findings.unmerged_revisions > 0 && findings.local {
+        lines.push(format!(
+            "Branch {name} has {} that no other local branch holds.",
+            revisions(findings.unmerged_revisions)
+        ));
+    } else if findings.unmerged_revisions > 0 {
         lines.push(format!(
             "Branch {name} has {} that no other branch holds (about {} on the server).",
             revisions(findings.unmerged_revisions),
@@ -2093,10 +2245,33 @@ pub fn delete_confirmed(answer: &str) -> bool {
     matches!(answer.trim().to_lowercase().as_str(), "y" | "yes")
 }
 
+/// The line a push or a sync prints for a branch deleted earlier without the server, or `None` for
+/// any other event.
+pub fn queued_delete_report(event: &LoreEvent) -> Option<String> {
+    match event {
+        LoreEvent::BranchDelete(data) => Some(format!(
+            "Deleted branch {} on the server, as queued.",
+            data.name
+        )),
+        LoreEvent::BranchDeleteHeld(data) if data.rejected != 0 => Some(format!(
+            "Branch {0} was not deleted on the server: {1}. The queued delete is dropped, and \
+             `lore branch switch {0}` works on the branch here again.",
+            data.name, data.reason
+        )),
+        LoreEvent::BranchDeleteHeld(data) => Some(format!(
+            "The delete of branch {} still waits: {}.",
+            data.name, data.reason
+        )),
+        _ => None,
+    }
+}
+
 /// The callback of a call of `lore branch delete`: JSON output passes events through, and every
-/// output keeps what a preview found in `findings`.
+/// output keeps what a preview found in `findings`, and in `queued` whether the delete waits for
+/// the server.
 fn delete_callback(
     findings: Arc<Mutex<Option<DeleteFindings>>>,
+    queued: Arc<Mutex<bool>>,
 ) -> lore::interface::LoreEventCallback {
     let keep = move |event: &LoreEvent| {
         if let LoreEvent::BranchDeletePreview(data) = event {
@@ -2105,7 +2280,11 @@ fn delete_callback(
                 unmerged_revisions: data.unmerged_revisions,
                 freed_bytes: data.freed_bytes,
                 unpushed_revisions: data.unpushed_revisions,
+                local: data.local != 0,
             });
+        }
+        if let LoreEvent::BranchDelete(data) = event {
+            *queued.lock() = data.queued != 0;
         }
     };
     match output_formatter().flatten() {
@@ -2131,6 +2310,7 @@ pub fn handle_branch_delete(globals: LoreGlobalArgs, args: &BranchDeleteArgs) ->
     let name = args.branch.as_str();
 
     let found = Arc::new(Mutex::new(None));
+    let queued = Arc::new(Mutex::new(false));
     let preview_args = LoreBranchDeleteArgs {
         branch: LoreString::from(&args.branch),
         preview: 1,
@@ -2139,7 +2319,7 @@ pub fn handle_branch_delete(globals: LoreGlobalArgs, args: &BranchDeleteArgs) ->
     let status = run_command(
         globals.clone(),
         preview_args.into(),
-        delete_callback(found.clone()),
+        delete_callback(found.clone(), queued.clone()),
     ) as u8;
     if status != 0 {
         return status;
@@ -2192,9 +2372,14 @@ pub fn handle_branch_delete(globals: LoreGlobalArgs, args: &BranchDeleteArgs) ->
         preview: 0,
         expected_latest: findings.latest,
     };
-    let status = run_command(globals, delete_args.into(), delete_callback(found)) as u8;
+    let callback = delete_callback(found, queued.clone());
+    let status = run_command(globals, delete_args.into(), callback) as u8;
     if status == 0 && !json {
-        println!("Deleted branch {name}.");
+        if *queued.lock() {
+            println!("Deleted branch {name} here. The next push or sync deletes it on the server.");
+        } else {
+            println!("Deleted branch {name}.");
+        }
     }
     return status;
 }

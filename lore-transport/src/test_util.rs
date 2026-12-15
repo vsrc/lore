@@ -28,6 +28,7 @@ use crate::error::ProtocolError;
 use crate::error::RepositoryRenameError;
 use crate::error::ScopeRequestError;
 use crate::error::scope_request_error;
+use crate::quic::storage_service::QueryStatus;
 use crate::session::StorageSession;
 use crate::traits::Repository;
 use crate::traits::Storage;
@@ -280,8 +281,8 @@ impl Storage for StubPeer {
 
 /// A peer that holds what it is sent: it keeps each put's fragment and payload by address, serves
 /// gets of them, and answers a get of anything else `NotFound`, as a server does, which a read
-/// reports as the address not found. It answers a query with one byte per address, zero where it
-/// holds the address, and refuses copies and verifications. A peer built with
+/// reports as the address not found. It answers a query with one [`QueryStatus`] per address, a full
+/// match or a miss, and refuses copies and verifications. A peer built with
 /// [`refusing_puts`](Self::refusing_puts), or told to with [`refuse_puts`](Self::refuse_puts),
 /// answers every put with its refusal and keeps nothing, and one built with
 /// [`answering_queries_short`](Self::answering_queries_short) leaves the last address of each query
@@ -440,7 +441,10 @@ impl Storage for MemoryPeer {
         let held = self.stored();
         Ok(addresses[..answered]
             .iter()
-            .map(|address| u8::from(!held.contains_key(address)))
+            .map(|address| match held.contains_key(address) {
+                true => QueryStatus::ExistFullMatch as u8,
+                false => QueryStatus::NotFound as u8,
+            })
             .collect())
     }
 

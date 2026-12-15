@@ -572,7 +572,10 @@ async fn delete_over_remote<F: Future<Output = ()>>(
                 .await
                 .expect("connects to the test's remote");
             delete_impl(
-                context,
+                context.clone(),
+                context
+                    .try_write_token()
+                    .expect("the context holds a token"),
                 LoreBranchDeleteArgs {
                     branch: LoreString::from("feature"),
                     preview,
@@ -748,6 +751,30 @@ async fn delete_of_a_branch_the_remote_lacks_fails_with_branch_not_found() {
         delete.result
     );
     assert!(delete.held_locally);
+}
+
+/// Without the remote, a repository in memory has no place to keep the delete for later, so it fails
+/// with `NoRemote` and the branch stays.
+#[tokio::test]
+async fn an_offline_delete_in_memory_fails_with_no_remote() {
+    for preview in [1, 0] {
+        let delete = delete_over_remote(
+            Some(Ok((5, 4096, hash(9)))),
+            LoreGlobalArgs::default().set_offline(),
+            preview,
+            Hash::default(),
+            nothing_to_set_up,
+        )
+        .await;
+
+        assert!(
+            delete.result.as_ref().is_err_and(|err| err.is_no_remote()),
+            "preview {preview}: got {:?}",
+            delete.result
+        );
+        assert_eq!(delete.purges, [], "preview {preview}");
+        assert!(delete.held_locally, "preview {preview}");
+    }
 }
 
 /// A remote that predates the purge fails a preview and a delete with `NotSupported`, and the
