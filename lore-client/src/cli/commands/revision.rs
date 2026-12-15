@@ -1490,6 +1490,11 @@ pub fn handle_sync_event(event: &LoreEvent, progress_bar: &ProgressBar, debug: b
                 println!("  {}({id}) {path}{}", LogStyles::WARNING, anstyle::Reset);
             }
         }
+        LoreEvent::BranchDelete(_) | LoreEvent::BranchDeleteHeld(_) => {
+            if let Some(line) = super::branch::queued_delete_report(event) {
+                println!("{line}");
+            }
+        }
         LoreEvent::RevisionResolve(data) => util::handle_revision_resolve_event(data),
         LoreEvent::Complete(_) if !debug => {
             println!();

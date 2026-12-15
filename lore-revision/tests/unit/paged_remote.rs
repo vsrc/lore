@@ -39,6 +39,7 @@ use lore_storage::test_util::Answered;
 use lore_storage::test_util::HookedStore;
 use lore_storage::test_util::StoreCall;
 use lore_transport::BranchListResponse;
+use lore_transport::BranchPurgeOutcome;
 use lore_transport::BranchPushError;
 use lore_transport::BranchPushResponse;
 use lore_transport::BranchQueryResponse;
@@ -101,6 +102,8 @@ pub(crate) struct PagedRemote {
     listed_anchors: std::sync::Mutex<Vec<Anchor>>,
     created_scopes: std::sync::Mutex<Vec<Option<lore_revision::scope::ScopeId>>>,
     assigned: Option<lore_revision::scope::ScopeId>,
+    purge_refusal: Option<ProtocolError>,
+    purges: std::sync::Mutex<Vec<(BranchId, bool, Hash)>>,
 }
 
 /// A list left unanswered by a [`PagedRemote`]. When dropped, counts the list as ended and signals
@@ -368,7 +371,20 @@ impl PagedRemote {
             listed_anchors: std::sync::Mutex::default(),
             created_scopes: std::sync::Mutex::default(),
             assigned: None,
+            purge_refusal: None,
+            purges: std::sync::Mutex::default(),
         }
+    }
+
+    /// Answer every branch purge with `refusal`, in place of purging.
+    pub(crate) fn refusing_purges(mut self, refusal: ProtocolError) -> Self {
+        self.purge_refusal = Some(refusal);
+        self
+    }
+
+    /// The branch, the preview flag and the expected latest each branch purge asked for, in order.
+    pub(crate) fn purges(&self) -> Vec<(BranchId, bool, Hash)> {
+        self.purges.lock().expect("the purges' lock").clone()
     }
 
     /// Hold the branch's metadata at `metadata`.
@@ -1101,6 +1117,31 @@ impl Revision for PagedRemote {
 
     async fn branch_delete(&self, _: BranchId) -> Result<(), ProtocolError> {
         unreachable!("no test of a paged remote deletes a branch")
+    }
+
+    async fn branch_purge(
+        &self,
+        branch: BranchId,
+        preview: bool,
+        expected_latest: Hash,
+    ) -> Result<BranchPurgeOutcome, ProtocolError> {
+        self.purges
+            .lock()
+            .expect("the purges' lock")
+            .push((branch, preview, expected_latest));
+        if let Some(refusal) = &self.purge_refusal {
+            return Err(refusal.clone());
+        }
+        Ok(BranchPurgeOutcome {
+            record: BranchRecord {
+                id: branch,
+                latest: self.latest,
+                ..BranchRecord::default()
+            },
+            unmerged_revisions: 0,
+            freed_bytes: 0,
+            purged: !preview,
+        })
     }
 
     async fn branch_query(

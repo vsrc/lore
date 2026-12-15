@@ -119,6 +119,9 @@ pub const P4_CHANGELIST: &str = "p4-changelist";
 pub const RESTORED_FROM: &str = "restored-from";
 /// Originating cherry-picked revision ([`MetadataType::Hash`])
 pub const CHERRY_PICKED_FROM: &str = "cherry-picked-from";
+/// Revision of the source branch a squash merge merged ([`MetadataType::Hash`]). The squash has no
+/// second parent, so this is its only link to the source branch, and it keeps nothing alive.
+pub const SQUASHED_FROM: &str = "squashed-from";
 /// Originating reverted revision ([`MetadataType::Hash`])
 pub const REVERTED_FROM: &str = "reverted-from";
 /// Change request ID of the revision ([`MetadataType::String`])
@@ -138,8 +141,9 @@ pub const RESERVED_STAMP: [&str; 5] = [MESSAGE, TIMESTAMP, BRANCH, COMMITTED_BY,
 /// Never inheritable: a merge holding `cherry-picked-from` claims to be a
 /// cherry-pick. Each is written by the operation that owns it, after the
 /// inherit filter runs.
-pub const RESERVED_ERASE: [&str; 4] = [
+pub const RESERVED_ERASE: [&str; 5] = [
     CHERRY_PICKED_FROM,
+    SQUASHED_FROM,
     REVERTED_FROM,
     RESTORED_FROM,
     FAST_FORWARD_MERGE,

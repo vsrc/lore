@@ -277,6 +277,8 @@ const EVENT_TAGS: &[(&str, i64)] = &[
     ("LORE_EVENT_FILE_UNMERGEABLE", 262),
     ("LORE_EVENT_BRANCH_DELETE_PREVIEW", 263),
     ("LORE_EVENT_BRANCH_DELETE", 264),
+    ("LORE_EVENT_BRANCH_DELETE_HELD", 265),
+    ("LORE_EVENT_BRANCH_PUSH_CONTENT_GONE", 266),
 ];
 
 /// The text of a file of the workspace, at `path` from the workspace root.

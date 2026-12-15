@@ -17,8 +17,9 @@
 //!
 //! A server takes a revision it holds to be complete: it checks a pushed merge only for what
 //! neither parent has. A store must therefore not keep a revision without what it references, not
-//! even one that only an upload in progress or a metadata value names.
-//! [`ReachabilityWalk::run_held`] walks those too.
+//! even one that only an upload in progress names. [`ReachabilityWalk::run_held`] walks those too.
+//! Only a revision that a metadata value something live holds names, or a published key, stays as
+//! it is, as content it needs.
 //!
 //! Blocks that several revisions share are read once, so the cost follows the distinct content
 //! rather than the number of revisions times their files.

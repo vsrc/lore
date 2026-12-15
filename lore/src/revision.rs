@@ -808,6 +808,13 @@ pub struct LoreRevisionSyncArgs {
 /// | [`LoreEvent::FilterExclude`](crate::interface::LoreEvent::FilterExclude) | Emitted for each path excluded by view or ignore filters |
 /// | [`LoreEvent::FileStageFile`](crate::interface::LoreEvent::FileStageFile) | Emitted for each file staged for deletion during merge realization |
 ///
+/// ## Branch Events
+///
+/// | Event | Description |
+/// |-------|-------------|
+/// | [`LoreEvent::BranchDelete`](crate::interface::LoreEvent::BranchDelete) | Emitted for each branch deleted earlier without the remote, once the remote deletes it |
+/// | [`LoreEvent::BranchDeleteHeld`](crate::interface::LoreEvent::BranchDeleteHeld) | Emitted for each such branch whose delete waits further, or is dropped because the remote refused it |
+///
 /// ## Merge Events (when local and remote branches have diverged)
 ///
 /// | Event | Description |
@@ -880,7 +887,11 @@ fn sync_local(
                 view,
             };
 
-            sync::sync_boxed(repository, &token, options).await
+            let synced = sync::sync_boxed(repository.clone(), &token, options).await;
+            if synced.is_ok() {
+                crate::branch::replay_deletes(repository, &token).await;
+            }
+            synced
         },
     )
 }

@@ -205,6 +205,7 @@ pub enum LoreCommand {
     FileUnmergeableShow(crate::file::LoreFileUnmergeableShowArgs),
     BranchDelete(crate::branch::LoreBranchDeleteArgs),
     BranchMergeSquash(crate::branch::LoreBranchMergeSquashArgs),
+    BranchMergeToSquash(crate::branch::LoreBranchMergeToSquashArgs),
 }
 
 impl LoreCommand {

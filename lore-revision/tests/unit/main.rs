@@ -10,6 +10,7 @@ mod auth;
 mod auth_exchange;
 mod branch;
 mod branch_delete;
+mod branch_delete_queue;
 mod branch_latest;
 mod branch_purge;
 /// The operations, model and racers of the branch races, shared with the exhaustive races of
@@ -63,6 +64,7 @@ mod lore;
 mod merge;
 mod merge_metadata_inherit;
 mod merge_squash;
+mod merge_to_squash;
 mod metadata;
 mod mutablestore;
 mod nested_repository;
@@ -78,6 +80,7 @@ mod parallel_reads;
 mod path;
 mod progress;
 mod protocol;
+mod push_recover;
 mod quic;
 /// The repositories and ids of the races, shared with the exhaustive races of `tests/race_orders`.
 #[path = "../support/race_fixture.rs"]

@@ -53,7 +53,7 @@ async fn offline_execution() -> Arc<lore_revision::interface::ExecutionContext> 
 
 /// Runs the future `test` makes in the Lore runtime with an offline execution context. The future
 /// is boxed here, as the merge and commit futures it holds are large.
-async fn run_offline<T, F>(test: T)
+pub(crate) async fn run_offline<T, F>(test: T)
 where
     T: FnOnce() -> F,
     F: Future<Output = ()> + Send + 'static,
@@ -65,16 +65,16 @@ where
         .expect("test task panicked");
 }
 
-struct Fixture {
-    repository: Arc<RepositoryContext>,
-    write_token: RepositoryWriteToken,
-    repo_path: PathBuf,
-    main_branch_id: BranchId,
+pub(crate) struct Fixture {
+    pub(crate) repository: Arc<RepositoryContext>,
+    pub(crate) write_token: RepositoryWriteToken,
+    pub(crate) repo_path: PathBuf,
+    pub(crate) main_branch_id: BranchId,
     _tempdir: TempDir,
 }
 
 impl Fixture {
-    async fn new() -> Self {
+    pub(crate) async fn new() -> Self {
         let repository_id = RepositoryId::from(uuid::Uuid::now_v7());
         let tempdir = generate_tempdir();
         let repo_path = tempdir.to_path_buf();
@@ -103,21 +103,26 @@ impl Fixture {
         }
     }
 
-    fn write_file(&self, relative: &str, content: &[u8]) {
+    pub(crate) fn write_file(&self, relative: &str, content: &[u8]) {
         let mut file =
             std::fs::File::create(self.repo_path.join(relative)).expect("Failed to create file");
         file.write_all(content).expect("Failed to write file");
     }
 
-    fn delete_file(&self, relative: &str) {
+    pub(crate) fn delete_file(&self, relative: &str) {
         let _ = std::fs::remove_file(self.repo_path.join(relative));
     }
 
-    fn read_file(&self, relative: &str) -> Option<Vec<u8>> {
+    pub(crate) fn read_file(&self, relative: &str) -> Option<Vec<u8>> {
         std::fs::read(self.repo_path.join(relative)).ok()
     }
 
-    async fn stage_and_commit(&self, message: &str) -> Hash {
+    pub(crate) async fn stage_and_commit(&self, message: &str) -> Hash {
+        self.stage().await;
+        self.commit(message).await
+    }
+
+    pub(crate) async fn stage(&self) {
         file::stage::stage(
             self.repository.clone(),
             &self.write_token,
@@ -132,16 +137,15 @@ impl Fixture {
         )
         .await
         .expect("Failed to stage repository");
-        self.commit(message).await
     }
 
-    async fn commit(&self, message: &str) -> Hash {
+    pub(crate) async fn commit(&self, message: &str) -> Hash {
         self.try_commit(message)
             .await
             .expect("Failed to commit revision")
     }
 
-    async fn try_commit(&self, message: &str) -> Result<Hash, commit::CommitError> {
+    pub(crate) async fn try_commit(&self, message: &str) -> Result<Hash, commit::CommitError> {
         commit::commit_boxed(
             self.repository.clone(),
             &self.write_token,
@@ -158,7 +162,7 @@ impl Fixture {
 
     /// Main and a branch `feature` that both change `shared.txt` from `base`, so that a merge
     /// of `feature` into main conflicts. Answers the branch and main's latest revision.
-    async fn conflicting_branch(&self) -> (BranchId, Hash) {
+    pub(crate) async fn conflicting_branch(&self) -> (BranchId, Hash) {
         self.write_file("shared.txt", b"base\n");
         let base = self.stage_and_commit("base").await;
 
@@ -171,11 +175,11 @@ impl Fixture {
         (feature, self.stage_and_commit("main edit").await)
     }
 
-    fn shared_path(&self) -> LoreArray<LoreString> {
+    pub(crate) fn shared_path(&self) -> LoreArray<LoreString> {
         LoreArray::from_vec(vec![LoreString::from(&self.repo_path.join("shared.txt"))])
     }
 
-    async fn create_branch(&self, name: &str) -> BranchId {
+    pub(crate) async fn create_branch(&self, name: &str) -> BranchId {
         branch::create::create(
             self.repository.clone(),
             &self.write_token,
@@ -194,7 +198,7 @@ impl Fixture {
         branch_id
     }
 
-    async fn switch_to(&self, branch_id: BranchId, revision: Hash) {
+    pub(crate) async fn switch_to(&self, branch_id: BranchId, revision: Hash) {
         lore_revision::instance::store_current_anchor_branch(&self.repository, branch_id)
             .await
             .expect("Failed to store anchor branch");
@@ -203,7 +207,7 @@ impl Fixture {
             .expect("Failed to store anchor revision");
     }
 
-    async fn squash(
+    pub(crate) async fn squash(
         &self,
         branch: BranchId,
         message: &str,
@@ -225,13 +229,30 @@ impl Fixture {
         .await
     }
 
-    async fn state(&self, revision: Hash) -> Arc<State> {
+    pub(crate) async fn merge(&self, branch: BranchId, message: &str) -> Hash {
+        Box::pin(branch::merge::merge_start(
+            self.repository.clone(),
+            &self.write_token,
+            branch,
+            MergeStartOptions {
+                message: message.to_string(),
+                link_messages: std::collections::HashMap::new(),
+                no_commit: false,
+                scope: MergeScope::MainOnly,
+                inherit_metadata: MetadataInherit::default(),
+            },
+        ))
+        .await
+        .expect("merge failed")
+    }
+
+    pub(crate) async fn state(&self, revision: Hash) -> Arc<State> {
         State::deserialize(self.repository.clone(), revision)
             .await
             .expect("Failed to deserialize revision state")
     }
 
-    async fn staged(&self) -> Option<Arc<State>> {
+    pub(crate) async fn staged(&self) -> Option<Arc<State>> {
         let (_current, staged, _branch) =
             State::deserialize_current_and_staged(self.repository.clone())
                 .await
@@ -239,7 +260,7 @@ impl Fixture {
         staged
     }
 
-    async fn message_of(&self, revision: Hash) -> Option<String> {
+    pub(crate) async fn message_of(&self, revision: Hash) -> Option<String> {
         let hash = self.state(revision).await.metadata_hash();
         if hash.is_zero() {
             return None;
@@ -255,14 +276,14 @@ impl Fixture {
 
 /// Main at `base`, and a branch `feature` on top of it whose two revisions add `keep.txt` and
 /// `drop.txt`, then delete `drop.txt` again. The working tree is back on main at `base`.
-struct FeatureBranch {
-    fixture: Fixture,
-    base: Hash,
-    feature: BranchId,
-    feature_latest: Hash,
+pub(crate) struct FeatureBranch {
+    pub(crate) fixture: Fixture,
+    pub(crate) base: Hash,
+    pub(crate) feature: BranchId,
+    pub(crate) feature_latest: Hash,
 }
 
-async fn feature_branch() -> FeatureBranch {
+pub(crate) async fn feature_branch() -> FeatureBranch {
     let fixture = Fixture::new().await;
     fixture.write_file("base.txt", b"base\n");
     let base = fixture.stage_and_commit("base").await;
@@ -565,20 +586,7 @@ async fn an_aborted_squash_leaves_no_squash_behind() {
                 .is_none_or(|staged| !staged.is_squash())
         );
 
-        let merged = Box::pin(branch::merge::merge_start(
-            fixture.repository.clone(),
-            &fixture.write_token,
-            feature,
-            MergeStartOptions {
-                message: "merge feature".to_string(),
-                link_messages: std::collections::HashMap::new(),
-                no_commit: false,
-                scope: MergeScope::MainOnly,
-                inherit_metadata: MetadataInherit::default(),
-            },
-        ))
-        .await
-        .expect("merge failed");
+        let merged = fixture.merge(feature, "merge feature").await;
         assert_eq!(
             fixture.state(merged).await.parents(),
             [base, feature_latest]

@@ -842,7 +842,7 @@ async fn commit_staged_with_layers(
     } else {
         options.message.clone()
     };
-    let metadata = build_commit_metadata(
+    let mut metadata = build_commit_metadata(
         repository.clone(),
         &state_staged,
         current_branch,
@@ -852,6 +852,13 @@ async fn commit_staged_with_layers(
         formats,
     )
     .await?;
+
+    if state_staged.is_squash() {
+        Arc::get_mut(&mut metadata)
+            .ok_or_else(|| CommitError::internal("the squash merge's metadata is shared"))?
+            .set_hash(crate::metadata::SQUASHED_FROM, state_staged.parent_other())
+            .forward::<CommitError>("recording the squashed revision")?;
+    }
 
     let link_messages = Arc::new(options.link_messages);
     let layer_messages = Arc::new(options.layer_messages);
@@ -9863,6 +9870,16 @@ fn mark_merged(delta: &mut BytesMut) {
     }
 }
 
+/// Marks every entry of `delta` as a change the revision made itself.
+fn unmark_merged(delta: &mut BytesMut) {
+    for entry in delta.as_chunks_mut::<{ size_of::<NodeDelta>() }>().0 {
+        if let Ok(mut change) = NodeDelta::read_from_bytes(entry.as_slice()) {
+            change.flags &= !change::Flags::Merge.bits();
+            entry.copy_from_slice(change.as_bytes());
+        }
+    }
+}
+
 /// Refuses `parent_other`, the second parent of a tree loaded from `parent_self`, naming it: where
 /// it is `parent_self`, where `parent_self` is zero, as a merge revision needs a first parent, and
 /// where `repository` doesn't hold it. Any other failure to read it is the read's own. Zero is no
@@ -9944,6 +9961,28 @@ pub(crate) async fn record_staged_tree(
     )
     .await?;
     record_first_parent_delta(repository, state, delta).await
+}
+
+/// [`record_staged_tree`] for a revision written again on another first parent, whose changes were
+/// staged as merging stages them. They stay marked as merged in the delta only where `merged`.
+pub(crate) async fn record_rewritten_tree(
+    repository: Arc<RepositoryContext>,
+    state: Arc<State>,
+    merged: bool,
+) -> Result<(), CommitError> {
+    let delta = freeze_tree(
+        repository.clone(),
+        state.clone(),
+        state.parent_self(),
+        CommitStats::new(),
+    )
+    .await?;
+    if !merged {
+        unmark_merged(&mut delta.write());
+    }
+    record_first_parent_delta(repository, state, delta)
+        .await
+        .map(drop)
 }
 
 /// Writes `delta`, the changes of a tree frozen against the first parent of `state`, as the
