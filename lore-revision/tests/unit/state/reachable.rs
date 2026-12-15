@@ -152,3 +152,60 @@ async fn reaches_exactly_what_a_push_of_each_revision_collects() {
         })
         .await;
 }
+
+/// What the local store records as durable is new to no push, and to a recovery it all is: the
+/// remote may have collected it since.
+#[tokio::test]
+async fn a_recovery_collects_what_is_recorded_as_durable() {
+    let execution = crate::helper::setup_test_execution();
+    LORE_CONTEXT
+        .scope(execution, async {
+            let immutable = LocalImmutableStore::new(
+                None,
+                ImmutableStoreSettings {
+                    implicit_durable_stored: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("the store opens");
+            let mutable = lore_storage::local::mutable_store::create(
+                None::<&str>,
+                lore_storage::MutableStoreSettings::default(),
+                Arc::clone(&immutable) as Arc<dyn ImmutableStore>,
+            )
+            .await
+            .expect("the store opens");
+            let repository =
+                in_memory::repository(Arc::clone(&immutable) as Arc<dyn ImmutableStore>, mutable);
+            let state = State::new();
+            let node = Node {
+                size: 1_000_000,
+                address: write(&repository, content("file", 1_000_000)).await,
+                ..in_memory::file("file")
+            };
+            in_memory::add(&state, repository.clone(), ROOT_NODE, node, "file").await;
+            let revision =
+                in_memory::commit(&repository, &state, Hash::default(), in_memory::branch_id())
+                    .await;
+
+            let mut counts = vec![];
+            for collection in [Collection::New, Collection::Recovery, Collection::All] {
+                let collected = collect_fragments(
+                    repository.clone(),
+                    State::new(),
+                    in_memory::revision_state(&repository, revision).await,
+                    collection,
+                    Arc::default(),
+                )
+                .await
+                .expect("the fragments collect");
+                counts.push(collected.len());
+            }
+
+            assert_eq!(counts[0], 0);
+            assert!(counts[1] > 1);
+            assert_eq!(counts[1], counts[2]);
+        })
+        .await;
+}

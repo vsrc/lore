@@ -12836,11 +12836,12 @@ pub enum Collection {
     All,
     /// The addresses the local store holds no durable full match for, which a push sends.
     New,
-    /// As [`Collection::New`], and an address the local store holds no entry for, as after
+    /// As [`Collection::All`], and an address the local store holds no entry for, as after
     /// eviction removed it, is asked of the remote, and when the remote holds it as a list the
     /// fragments it names are collected too. For a push the remote refused for a missing
     /// fragment: one that stopped part way can leave a list on the remote without every fragment
-    /// it names.
+    /// it names, and a remote that collected a deleted branch no longer holds what the local store
+    /// recorded as durable there.
     Recovery,
 }
 
@@ -13692,7 +13693,7 @@ async fn collect_new_addresses(
                 let (fragmented, new) = match &query {
                     Some(query) => (
                         query.fragment.flags & FragmentFlags::PayloadFragmented != 0,
-                        collection == Collection::All
+                        collection != Collection::New
                             || query.match_made != StoreMatch::MatchFull
                             || (query.fragment.flags & FragmentFlags::PayloadStoredDurable) == 0,
                     ),
