@@ -71,6 +71,7 @@ renders as a trailing separator, which the whitespace hook rejects — write the
 * [`lore branch merge conflicts list`↴](#lore-branch-merge-conflicts-list)
 * [`lore branch diff`↴](#lore-branch-diff)
 * [`lore branch archive`↴](#lore-branch-archive)
+* [`lore branch delete`↴](#lore-branch-delete)
 * [`lore branch reset`↴](#lore-branch-reset)
 * [`lore branch protect`↴](#lore-branch-protect)
 * [`lore branch unprotect`↴](#lore-branch-unprotect)
@@ -1064,6 +1065,20 @@ Archive an existing branch
 * `--layer <path>` — Also archive the branch in the layer at the given mount path
 * `--include-links` — Also archive the branch in every configured link
 * `--link <path>` — Also archive the branch in the link at the given mount path
+
+## `lore branch delete`
+
+Delete a branch for good: it stops keeping content on the server. Asks first if it has revisions no other branch holds
+
+**Usage:** `lore branch delete [OPTIONS] <branch>`
+
+###### **Arguments:**
+
+* `<branch>` — Name of the branch to delete
+
+###### **Options:**
+
+* `--force` — Delete without asking, even if the branch has revisions no other branch holds
 
 ## `lore branch reset`
 

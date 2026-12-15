@@ -314,6 +314,22 @@ pub trait Revision: Send + Sync {
     /// Destroy the given branch
     async fn branch_delete(&self, branch: BranchId) -> Result<(), ProtocolError>;
 
+    /// Purge the given branch, which removes its latest and metadata so that it no longer keeps
+    /// content alive, or only preview the purge when `preview` is set. A non-zero
+    /// `expected_latest` makes the remote refuse when the branch has moved on from it. A remote
+    /// that predates the purge fails with `NotSupported`.
+    async fn branch_purge(
+        &self,
+        branch: BranchId,
+        preview: bool,
+        expected_latest: Hash,
+    ) -> Result<BranchPurgeOutcome, ProtocolError> {
+        let _ = (branch, preview, expected_latest);
+        Err(ProtocolError::from(lore_base::error::NotSupported {
+            operation: "the remote cannot purge branches".to_string(),
+        }))
+    }
+
     /// Query the branch information
     async fn branch_query(
         &self,

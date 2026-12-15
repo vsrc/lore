@@ -9,7 +9,9 @@
 mod auth;
 mod auth_exchange;
 mod branch;
+mod branch_delete;
 mod branch_latest;
+mod branch_purge;
 /// The operations, model and racers of the branch races, shared with the exhaustive races of
 /// `tests/race_orders`.
 #[path = "../support/branch_races.rs"]

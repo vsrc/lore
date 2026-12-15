@@ -1355,6 +1355,86 @@ async fn archive_impl(
     cascade
 }
 
+#[repr(C)]
+#[derive(
+    Debug, Clone, PartialEq, LoreArgs, bitcode::Encode, bitcode::Decode, lore_macro::WireSchema,
+)]
+#[handler(delete_local)]
+/// Arguments for deleting a branch for good, or previewing the delete.
+pub struct LoreBranchDeleteArgs {
+    /// Name of the branch
+    pub branch: LoreString,
+    /// If set, only report what the delete would lose and change nothing
+    pub preview: u8,
+    /// If not zero, the delete fails unless the branch's latest revision on the remote is this one,
+    /// so that it deletes exactly what a preview reported
+    pub expected_latest: lore_base::types::Hash,
+}
+
+/// Deletes a branch for good, or previews the delete.
+///
+/// Unlike an archive, a delete stops the branch from keeping content on the remote: the remote
+/// removes the branch, which can't be restored, and content only it reached is no longer kept. The
+/// local branch record is archived. The remote is required: with `--local` or `--offline` the call
+/// fails with `NoRemote`, and a remote that predates the delete fails it with `NotSupported`.
+///
+/// The current branch is refused with `DeleteCurrent`, a protected branch with `DeleteProtected`,
+/// and the default branch or one without a branch point with `DeleteDefault`. A delete whose
+/// `expected_latest` isn't the branch's latest on the remote fails with `BranchAdvanced` and
+/// deletes nothing. A dry run makes the checks and deletes nothing.
+///
+/// # Events
+///
+/// ## Standard Events
+///
+/// These events are emitted by all interface functions:
+///
+/// | Event | Description |
+/// |-------|-------------|
+/// | [`LoreEvent::Log`](crate::interface::LoreEvent::Log) | Diagnostic messages throughout execution |
+/// | [`LoreEvent::Complete`](crate::interface::LoreEvent::Complete) | Always emitted at the end; `status` is `0` on success or the error code on failure |
+/// | [`LoreEvent::End`](crate::interface::LoreEvent::End) | Always emitted after `Complete` to signal callback termination |
+///
+/// ## Branch Events
+///
+/// | Event | Description |
+/// |-------|-------------|
+/// | [`LoreEvent::BranchDeletePreview`](crate::interface::LoreEvent::BranchDeletePreview) | Emitted for a preview: the branch's latest on the remote, the revisions only it holds, the estimated bytes the remote frees and the local revisions never pushed |
+/// | [`LoreEvent::BranchDelete`](crate::interface::LoreEvent::BranchDelete) | Emitted once the branch is deleted |
+pub fn delete(
+    globals: LoreGlobalArgs,
+    args: LoreBranchDeleteArgs,
+    callback: LoreEventCallback,
+) -> impl Future<Output = i32> {
+    dispatch_call(globals, args, callback, delete_local)
+}
+
+fn delete_local(
+    globals: LoreGlobalArgs,
+    args: LoreBranchDeleteArgs,
+    callback: LoreEventCallback,
+) -> impl Future<Output = i32> {
+    repository_call_write(
+        globals,
+        callback,
+        args,
+        delete,
+        |repository, _token, args| delete_impl(repository, args),
+    )
+}
+
+#[lore_macro::test_pub]
+async fn delete_impl(
+    repository: Arc<RepositoryContext>,
+    args: LoreBranchDeleteArgs,
+) -> Result<(), BranchError> {
+    if args.preview != 0 {
+        branch::delete::preview(repository, args.branch.as_str()).await?;
+        return Ok(());
+    }
+    branch::delete::delete(repository, args.branch.as_str(), args.expected_latest).await
+}
+
 /// A layer or link is a separate repository owning its own branch lifecycle, and
 /// archiving deletes, so the cascade is asked for rather than assumed.
 #[lore_macro::test_pub]

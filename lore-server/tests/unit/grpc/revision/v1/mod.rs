@@ -7,6 +7,7 @@ mod branch_get;
 pub(crate) mod branch_list;
 mod branch_metadata_get;
 mod branch_metadata_set;
+mod branch_purge;
 mod branch_push;
 mod revision_list;
 mod service;

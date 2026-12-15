@@ -950,6 +950,88 @@ pub extern "C" fn lore_branch_archive_async(
     run_asynchronously(globals, args, callback, dispatch_command);
 }
 
+pub type LoreBranchDeleteArgs = crate::branch::LoreBranchDeleteArgs;
+
+/// Delete a branch for good, or preview the delete.
+///
+/// Unlike `lore_branch_archive`, a delete stops the branch from keeping content on the remote: the
+/// remote removes the branch, which can't be restored, and content only it reached is no longer
+/// kept. The local branch record is archived. With `preview` set in `lore_branch_delete_args_t`
+/// the call changes nothing and reports what the delete would lose. The remote is required: with
+/// local or offline mode in `lore_global_args_t` the call fails with `LORE_ERROR_CODE_NO_REMOTE`,
+/// and a remote that predates the delete fails it with `LORE_ERROR_CODE_NOT_SUPPORTED`.
+///
+/// The current branch is refused with `LORE_ERROR_CODE_DELETE_CURRENT`, a protected branch with
+/// `LORE_ERROR_CODE_DELETE_PROTECTED`, and the default branch or one without a branch point with
+/// `LORE_ERROR_CODE_DELETE_DEFAULT`. A delete whose `expected_latest` in `lore_branch_delete_args_t`
+/// (zero checks nothing) isn't the branch's latest on the remote fails with
+/// `LORE_ERROR_CODE_BRANCH_ADVANCED` and deletes nothing. A dry run makes the checks and deletes
+/// nothing.
+///
+/// This call does not take a cancel yet.
+///
+/// # Events
+///
+/// Events are delivered via the callback as `lore_event_t`. Use the `tag` field to identify the event type.
+///
+/// ## Standard Events
+///
+/// These events are emitted by all interface functions:
+///
+/// | Tag | Data Type | Description |
+/// |-----|-----------|-------------|
+/// | `LORE_EVENT_LOG` | `lore_log_event_data_t` | Diagnostic messages throughout execution |
+/// | `LORE_EVENT_COMPLETE` | `lore_complete_event_data_t` | Always emitted at the end; `status` is `0` on success or the error code on failure |
+/// | `LORE_EVENT_END` | `lore_end_event_data_t` | Always emitted after `COMPLETE` to signal callback termination |
+///
+/// ## Branch Events
+///
+/// | Tag | Data Type | Description |
+/// |-----|-----------|-------------|
+/// | `LORE_EVENT_BRANCH_DELETE_PREVIEW` | `lore_branch_delete_preview_event_data_t` | Emitted for a preview: the branch's latest on the remote, the revisions only it holds, the estimated bytes the remote frees and the local revisions never pushed |
+/// | `LORE_EVENT_BRANCH_DELETE` | `lore_branch_delete_event_data_t` | Emitted once the branch is deleted |
+#[unsafe(no_mangle)]
+pub extern "C" fn lore_branch_delete(
+    globals: &LoreGlobalArgs,
+    args: &LoreBranchDeleteArgs,
+    callback: LoreEventCallbackConfig,
+) -> i32 {
+    run_synchronously(globals, args, callback, run_command)
+}
+
+/// Asynchronous version of `lore_branch_delete`.
+///
+/// This call does not take a cancel yet.
+///
+/// # Events
+///
+/// Events are delivered via the callback as `lore_event_t`. Use the `tag` field to identify the event type.
+///
+/// ## Standard Events
+///
+/// These events are emitted by all interface functions:
+///
+/// | Tag | Data Type | Description |
+/// |-----|-----------|-------------|
+/// | `LORE_EVENT_LOG` | `lore_log_event_data_t` | Diagnostic messages throughout execution |
+/// | `LORE_EVENT_COMPLETE` | `lore_complete_event_data_t` | Always emitted at the end; `status` is `0` on success or the error code on failure |
+/// | `LORE_EVENT_END` | `lore_end_event_data_t` | Always emitted after `COMPLETE` to signal callback termination |
+///
+/// ## Branch Events
+///
+/// | Tag | Data Type | Description |
+/// |-----|-----------|-------------|
+/// | `LORE_EVENT_BRANCH_DELETE_PREVIEW` | `lore_branch_delete_preview_event_data_t` | Emitted for a preview: the branch's latest on the remote, the revisions only it holds, the estimated bytes the remote frees and the local revisions never pushed |
+/// | `LORE_EVENT_BRANCH_DELETE` | `lore_branch_delete_event_data_t` | Emitted once the branch is deleted |
+#[unsafe(no_mangle)]
+pub extern "C" fn lore_branch_delete_async(
+    globals: &LoreGlobalArgs,
+    args: &LoreBranchDeleteArgs,
+    callback: LoreEventCallbackConfig,
+) {
+    run_asynchronously(globals, args, callback, dispatch_command);
+}
+
 pub type LoreBranchListArgs = crate::branch::LoreBranchListArgs;
 
 /// List the local branches of the repository, or the remote's branches when `remote` is set in

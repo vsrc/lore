@@ -17,6 +17,8 @@ use lore_proto::lore::revision::v1::BranchMetadataGetRequest;
 use lore_proto::lore::revision::v1::BranchMetadataGetResponse;
 use lore_proto::lore::revision::v1::BranchMetadataSetRequest;
 use lore_proto::lore::revision::v1::BranchMetadataSetResponse;
+use lore_proto::lore::revision::v1::BranchPurgeRequest;
+use lore_proto::lore::revision::v1::BranchPurgeResponse;
 use lore_proto::lore::revision::v1::BranchPushRequest;
 use lore_proto::lore::revision::v1::BranchPushResponse;
 use lore_proto::lore::revision::v1::RevisionListRequest;
@@ -37,6 +39,7 @@ use super::branch_list;
 use super::branch_list::BranchListReads;
 use super::branch_metadata_get;
 use super::branch_metadata_set;
+use super::branch_purge;
 use super::branch_push;
 use super::revision_list;
 use crate::authnz::repository_authorizer::RepositoryAuthorizer;
@@ -203,6 +206,25 @@ impl RevisionService for LoreRevisionV1Service {
                 self.mutable_store.clone(),
                 self.notification.clone(),
                 &self.forwarded_requests,
+                &self.hook_dispatcher,
+                &self.instrument_provider,
+            ),
+        )
+        .await
+    }
+
+    async fn branch_purge(
+        &self,
+        request: Request<BranchPurgeRequest>,
+    ) -> Result<Response<BranchPurgeResponse>, Status> {
+        timeout_grpc(
+            self.rpc_timeout,
+            branch_purge::handler(
+                request,
+                &self.repository_authorizer,
+                self.immutable_store.clone(),
+                self.mutable_store.clone(),
+                self.notification.clone(),
                 &self.hook_dispatcher,
                 &self.instrument_provider,
             ),

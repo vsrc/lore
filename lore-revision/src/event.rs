@@ -32,6 +32,8 @@ use crate::branch::LoreBranchListEndEventData;
 use crate::branch::LoreBranchListEntryEventData;
 use crate::branch::LoreBranchProtectEventData;
 use crate::branch::LoreBranchUnprotectEventData;
+use crate::branch::delete::LoreBranchDeleteEventData;
+use crate::branch::delete::LoreBranchDeletePreviewEventData;
 use crate::branch::info::LoreBranchInfoEventData;
 use crate::branch::latest::LoreBranchLatestListEntryEventData;
 use crate::branch::merge::LoreBranchMergeAbortBeginEventData;
@@ -1409,6 +1411,10 @@ pub enum LoreEvent {
     /// One file's unmergeability, and what decided it: one a show reports, or one a set gave a
     /// decision, with the state the set leaves.
     FileUnmergeable(LoreFileUnmergeableEventData),
+    /// What deleting a branch would lose, before it is deleted.
+    BranchDeletePreview(LoreBranchDeletePreviewEventData),
+    /// A branch was deleted for good.
+    BranchDelete(LoreBranchDeleteEventData),
 }
 
 /// Encodes as the event it refers to, so that a sender can encode an event it only borrows.

@@ -13,9 +13,11 @@ use lore::branch::LoreBranchMetadataGetArgs;
 use lore::branch::LoreBranchMetadataSetArgs;
 use lore::call_delegation::run_command;
 use lore::interface::Context;
+use lore::interface::Hash;
 use lore::interface::LoreArray;
 use lore::interface::LoreBranchArchiveArgs;
 use lore::interface::LoreBranchCreateArgs;
+use lore::interface::LoreBranchDeleteArgs;
 use lore::interface::LoreBranchDiffArgs;
 use lore::interface::LoreBranchInfoArgs;
 use lore::interface::LoreBranchLatestListArgs;
@@ -52,8 +54,10 @@ use crate::commands::auth;
 use crate::commands::file::FileDiffPatchArgs;
 use crate::commands::file::print_file_diff;
 use crate::commands::scope;
+use crate::config::config;
 use crate::eprintln;
 use crate::pager::Pager;
+use crate::print;
 use crate::println;
 use crate::progress_bar::ProgressBar;
 use crate::progress_bar::progress_debug;
@@ -395,6 +399,17 @@ pub struct BranchArchiveArgs {
     link: Option<String>,
 }
 
+#[derive(Args)]
+pub struct BranchDeleteArgs {
+    /// Name of the branch to delete
+    #[clap(value_name = "branch")]
+    branch: String,
+
+    /// Delete without asking, even if the branch has revisions no other branch holds
+    #[clap(long, action)]
+    force: bool,
+}
+
 #[derive(Subcommand)]
 pub enum BranchMergeCommands {
     /// Marks the merge unresolved
@@ -482,6 +497,10 @@ pub enum BranchCommands {
 
     /// Archive an existing branch
     Archive(BranchArchiveArgs),
+
+    /// Delete a branch for good: it stops keeping content on the server. Asks first if it has
+    /// revisions no other branch holds
+    Delete(BranchDeleteArgs),
 
     /// Reset local latest pointer for a branch
     Reset(BranchResetArgs),
@@ -1977,6 +1996,173 @@ pub fn handle_branch_archive(globals: LoreGlobalArgs, args: &BranchArchiveArgs) 
     return run_command(globals, archive_args.into(), callback) as u8;
 }
 
+/// What `lore branch delete` found out about a branch before deleting it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DeleteFindings {
+    /// The branch's latest revision on the remote.
+    pub latest: Hash,
+    /// Revisions no other branch holds.
+    pub unmerged_revisions: u64,
+    /// Estimated bytes the server frees.
+    pub freed_bytes: u64,
+    /// Local revisions that were never pushed.
+    pub unpushed_revisions: u64,
+}
+
+/// What `lore branch delete` does after the preview.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeleteDecision {
+    /// Delete the branch.
+    Delete,
+    /// Ask the user whether to delete the branch.
+    Ask,
+    /// Refuse: the branch has unmerged revisions, `--force` isn't given and nobody can be asked.
+    Refuse,
+}
+
+/// The lines `lore branch delete` prints about `findings` of the branch `name`.
+pub fn delete_report(name: &str, findings: &DeleteFindings) -> Vec<String> {
+    let mut lines = Vec::new();
+    if findings.unmerged_revisions > 0 {
+        lines.push(format!(
+            "Branch {name} has {} revisions that no other branch holds (about {} on the server).",
+            findings.unmerged_revisions,
+            format_bytes_to_string(findings.freed_bytes)
+        ));
+    }
+    if findings.unpushed_revisions > 0 {
+        lines.push(format!(
+            "{} local revisions were never pushed; they stay on this machine only.",
+            findings.unpushed_revisions
+        ));
+    }
+    lines
+}
+
+/// Whether `lore branch delete` deletes, asks or refuses: a branch with no unmerged revisions is
+/// deleted, one with them is deleted with `force`, and otherwise the user is asked where
+/// `interactive`, and the delete is refused where not.
+pub fn delete_decision(unmerged_revisions: u64, force: bool, interactive: bool) -> DeleteDecision {
+    if unmerged_revisions == 0 || force {
+        DeleteDecision::Delete
+    } else if interactive {
+        DeleteDecision::Ask
+    } else {
+        DeleteDecision::Refuse
+    }
+}
+
+/// Whether the answer to the delete prompt is a yes.
+pub fn delete_confirmed(answer: &str) -> bool {
+    matches!(answer.trim().to_lowercase().as_str(), "y" | "yes")
+}
+
+/// The callback of a call of `lore branch delete`: JSON output passes events through, and every
+/// output keeps what a preview found in `findings`.
+fn delete_callback(
+    findings: Arc<Mutex<Option<DeleteFindings>>>,
+) -> lore::interface::LoreEventCallback {
+    let keep = move |event: &LoreEvent| {
+        if let LoreEvent::BranchDeletePreview(data) = event {
+            *findings.lock() = Some(DeleteFindings {
+                latest: data.latest,
+                unmerged_revisions: data.unmerged_revisions,
+                freed_bytes: data.freed_bytes,
+                unpushed_revisions: data.unpushed_revisions,
+            });
+        }
+    };
+    match output_formatter().flatten() {
+        Some(format) => Some(Box::new(move |event: &LoreEvent| {
+            keep(event);
+            format(event);
+        })),
+        None => Some(
+            (Box::new(move |event: &LoreEvent| {
+                keep(event);
+                if let LoreEvent::Maintenance(data) = event {
+                    util::handle_maintenance_event(data);
+                }
+            }) as EventCallbackFn)
+                .with_defaults(),
+        ),
+    }
+}
+
+pub fn handle_branch_delete(globals: LoreGlobalArgs, args: &BranchDeleteArgs) -> u8 {
+    let json = config().json;
+    let dry_run = globals.dry_run();
+    let name = args.branch.as_str();
+
+    let found = Arc::new(Mutex::new(None));
+    let preview_args = LoreBranchDeleteArgs {
+        branch: LoreString::from(&args.branch),
+        preview: 1,
+        expected_latest: Hash::default(),
+    };
+    let status = run_command(
+        globals.clone(),
+        preview_args.into(),
+        delete_callback(found.clone()),
+    ) as u8;
+    if status != 0 {
+        return status;
+    }
+    let Some(findings) = *found.lock() else {
+        eprintln!("error: the branch preview reported nothing");
+        return 1;
+    };
+
+    if !json {
+        for line in delete_report(name, &findings) {
+            println!("{line}");
+        }
+    }
+    if dry_run {
+        if !json {
+            println!(
+                "{}Would delete branch {name}{}",
+                CommonStyles::SUCCESS,
+                anstyle::Reset
+            );
+        }
+        return 0;
+    }
+
+    let interactive =
+        !config().non_interactive && !json && std::io::IsTerminal::is_terminal(&std::io::stdin());
+    match delete_decision(findings.unmerged_revisions, args.force, interactive) {
+        DeleteDecision::Delete => {}
+        DeleteDecision::Refuse => {
+            eprintln!("Branch {name} has unmerged revisions; pass --force to delete it.");
+            return 1;
+        }
+        DeleteDecision::Ask => {
+            let _suspend = crate::progress_bar::suspend_current_progress_bar();
+            print!("Delete branch {name}? [y/N] ");
+            let _ = std::io::Write::flush(&mut std::io::stdout());
+            let mut answer = String::new();
+            if crate::util::read_line_with_editing(&mut answer).is_err()
+                || !delete_confirmed(&answer)
+            {
+                println!("Branch {name} was not deleted.");
+                return 1;
+            }
+        }
+    }
+
+    let delete_args = LoreBranchDeleteArgs {
+        branch: LoreString::from(&args.branch),
+        preview: 0,
+        expected_latest: findings.latest,
+    };
+    let status = run_command(globals, delete_args.into(), delete_callback(found)) as u8;
+    if status == 0 && !json {
+        println!("Deleted branch {name}.");
+    }
+    return status;
+}
+
 pub fn handle_branch_reset(globals: LoreGlobalArgs, args: &BranchResetArgs) -> u8 {
     let _spinner = ProgressBar::new_spinner("Resetting branch...");
 
@@ -2153,6 +2339,7 @@ pub fn handle_branch_commands(cmd: &BranchCommands, globals: LoreGlobalArgs) -> 
             return handle_branch_unprotect(globals, args);
         }
         BranchCommands::Archive(args) => handle_branch_archive(globals, args),
+        BranchCommands::Delete(args) => handle_branch_delete(globals, args),
         BranchCommands::Reset(args) => {
             return handle_branch_reset(globals, args);
         }

@@ -28,6 +28,10 @@ service RevisionService {
   rpc BranchMetadataSet(BranchMetadataSetRequest) returns (BranchMetadataSetResponse);
   // Page through a branch's revision history. Server picks page size.
   rpc RevisionList     (RevisionListRequest)      returns (RevisionListResponse);
+  // Remove a branch for good: archive it, then drop its latest and
+  // metadata keys so that it no longer keeps content alive. With `preview`
+  // set nothing changes and the response reports what a purge would lose.
+  rpc BranchPurge      (BranchPurgeRequest)       returns (BranchPurgeResponse);
 }
 
 // Request to create a new branch. The caller must supply a fully-resolved
@@ -86,6 +90,31 @@ message BranchDeleteRequest {
 message BranchDeleteResponse {
   // Tombstoned branch record (deleted = true).
   lore.model.v1.Branch branch = 1;
+}
+
+// Request to purge a branch by id, or to preview the purge.
+message BranchPurgeRequest {
+  // Branch id obtained from a prior BranchGet / BranchList.
+  bytes id = 1;
+  // When set, nothing changes and the response carries the preview.
+  bool preview = 2;
+  // The branch latest the caller previewed. When non-empty and the branch
+  // has moved since, the request fails with FAILED_PRECONDITION.
+  bytes expected_latest = 3;
+}
+
+// Response to BranchPurge.
+message BranchPurgeResponse {
+  // The branch record before the purge, latest included.
+  lore.model.v1.Branch branch = 1;
+  // Revisions only this branch reaches; no other branch of the repository
+  // keeps them. Filled only for a preview.
+  uint64 unmerged_revisions = 2;
+  // Estimated stored bytes that only those revisions reference. Filled only
+  // for a preview.
+  uint64 freed_bytes = 3;
+  // True when the branch was purged, false for a preview.
+  bool purged = 4;
 }
 
 // Request to look up a branch by id or by name.

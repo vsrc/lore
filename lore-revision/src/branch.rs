@@ -1,10 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Epic Games, Inc.
 // SPDX-License-Identifier: MIT
 pub mod create;
+pub mod delete;
 pub mod diff;
 pub mod info;
 pub mod latest;
 pub mod merge;
+pub mod purge;
 pub mod push;
 #[cfg(not(feature = "test-util"))]
 pub(crate) mod record;

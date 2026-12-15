@@ -4073,6 +4073,27 @@ typedef struct lore_file_unmergeable_event_data_t {
   enum lore_unmergeable_source_t source;
 } lore_file_unmergeable_event_data_t;
 
+// Event data reported by a preview of a branch delete.
+typedef struct lore_branch_delete_preview_event_data_t {
+  // Name of the branch.
+  struct lore_string_t name;
+  // Latest revision of the branch on the remote, to pass as the expected latest of the delete.
+  struct lore_hash_t latest;
+  // Revisions that only the branch holds: no other branch reaches them.
+  uint64_t unmerged_revisions;
+  // Estimated bytes the remote frees by deleting the branch.
+  uint64_t freed_bytes;
+  // Revisions the local store holds on the branch that the remote doesn't: never pushed. They
+  // stay on this machine. The count stops at a limit.
+  uint64_t unpushed_revisions;
+} lore_branch_delete_preview_event_data_t;
+
+// Event data reported when a branch is deleted.
+typedef struct lore_branch_delete_event_data_t {
+  // Name of the deleted branch.
+  struct lore_string_t name;
+} lore_branch_delete_event_data_t;
+
 // An event delivered to a callback. Each variant names a kind of event and
 // carries the data for that event.
 //
@@ -4606,6 +4627,10 @@ enum lore_event_id_t {
   // One file's unmergeability, and what decided it: one a show reports, or one a set gave a
   // decision, with the state the set leaves.
   LORE_EVENT_FILE_UNMERGEABLE,
+  // What deleting a branch would lose, before it is deleted.
+  LORE_EVENT_BRANCH_DELETE_PREVIEW,
+  // A branch was deleted for good.
+  LORE_EVENT_BRANCH_DELETE,
 };
 typedef uint32_t lore_event_tag_t;
 
@@ -4874,6 +4899,8 @@ typedef struct lore_event_t {
     struct lore_branch_scope_event_data_t branch_scope;
     struct lore_notification_repository_renamed_event_data_t notification_repository_renamed;
     struct lore_file_unmergeable_event_data_t file_unmergeable;
+    struct lore_branch_delete_preview_event_data_t branch_delete_preview;
+    struct lore_branch_delete_event_data_t branch_delete;
   };
 } lore_event_t;
 
@@ -5174,6 +5201,17 @@ typedef struct lore_branch_archive_args_t {
   // Also archive the branch in every configured link
   uint8_t include_links;
 } lore_branch_archive_args_t;
+
+// Arguments for deleting a branch for good, or previewing the delete.
+typedef struct lore_branch_delete_args_t {
+  // Name of the branch
+  struct lore_string_t branch;
+  // If set, only report what the delete would lose and change nothing
+  uint8_t preview;
+  // If not zero, the delete fails unless the branch's latest revision on the remote is this one,
+  // so that it deletes exactly what a preview reported
+  struct lore_hash_t expected_latest;
+} lore_branch_delete_args_t;
 
 // Arguments for listing the branches of the repository.
 typedef struct lore_branch_list_args_t {
@@ -8275,6 +8313,76 @@ int32_t lore_branch_archive(const struct lore_global_args_t *globals,
 void lore_branch_archive_async(const struct lore_global_args_t *globals,
                                const struct lore_branch_archive_args_t *args,
                                struct lore_event_callback_config_t callback);
+
+// Delete a branch for good, or preview the delete.
+//
+// Unlike `lore_branch_archive`, a delete stops the branch from keeping content on the remote: the
+// remote removes the branch, which can't be restored, and content only it reached is no longer
+// kept. The local branch record is archived. With `preview` set in `lore_branch_delete_args_t`
+// the call changes nothing and reports what the delete would lose. The remote is required: with
+// local or offline mode in `lore_global_args_t` the call fails with `LORE_ERROR_CODE_NO_REMOTE`,
+// and a remote that predates the delete fails it with `LORE_ERROR_CODE_NOT_SUPPORTED`.
+//
+// The current branch is refused with `LORE_ERROR_CODE_DELETE_CURRENT`, a protected branch with
+// `LORE_ERROR_CODE_DELETE_PROTECTED`, and the default branch or one without a branch point with
+// `LORE_ERROR_CODE_DELETE_DEFAULT`. A delete whose `expected_latest` in `lore_branch_delete_args_t`
+// (zero checks nothing) isn't the branch's latest on the remote fails with
+// `LORE_ERROR_CODE_BRANCH_ADVANCED` and deletes nothing. A dry run makes the checks and deletes
+// nothing.
+//
+// This call does not take a cancel yet.
+//
+// # Events
+//
+// Events are delivered via the callback as `lore_event_t`. Use the `tag` field to identify the event type.
+//
+// ## Standard Events
+//
+// These events are emitted by all interface functions:
+//
+// | Tag | Data Type | Description |
+// |-----|-----------|-------------|
+// | `LORE_EVENT_LOG` | `lore_log_event_data_t` | Diagnostic messages throughout execution |
+// | `LORE_EVENT_COMPLETE` | `lore_complete_event_data_t` | Always emitted at the end; `status` is `0` on success or the error code on failure |
+// | `LORE_EVENT_END` | `lore_end_event_data_t` | Always emitted after `COMPLETE` to signal callback termination |
+//
+// ## Branch Events
+//
+// | Tag | Data Type | Description |
+// |-----|-----------|-------------|
+// | `LORE_EVENT_BRANCH_DELETE_PREVIEW` | `lore_branch_delete_preview_event_data_t` | Emitted for a preview: the branch's latest on the remote, the revisions only it holds, the estimated bytes the remote frees and the local revisions never pushed |
+// | `LORE_EVENT_BRANCH_DELETE` | `lore_branch_delete_event_data_t` | Emitted once the branch is deleted |
+int32_t lore_branch_delete(const struct lore_global_args_t *globals,
+                           const struct lore_branch_delete_args_t *args,
+                           struct lore_event_callback_config_t callback);
+
+// Asynchronous version of `lore_branch_delete`.
+//
+// This call does not take a cancel yet.
+//
+// # Events
+//
+// Events are delivered via the callback as `lore_event_t`. Use the `tag` field to identify the event type.
+//
+// ## Standard Events
+//
+// These events are emitted by all interface functions:
+//
+// | Tag | Data Type | Description |
+// |-----|-----------|-------------|
+// | `LORE_EVENT_LOG` | `lore_log_event_data_t` | Diagnostic messages throughout execution |
+// | `LORE_EVENT_COMPLETE` | `lore_complete_event_data_t` | Always emitted at the end; `status` is `0` on success or the error code on failure |
+// | `LORE_EVENT_END` | `lore_end_event_data_t` | Always emitted after `COMPLETE` to signal callback termination |
+//
+// ## Branch Events
+//
+// | Tag | Data Type | Description |
+// |-----|-----------|-------------|
+// | `LORE_EVENT_BRANCH_DELETE_PREVIEW` | `lore_branch_delete_preview_event_data_t` | Emitted for a preview: the branch's latest on the remote, the revisions only it holds, the estimated bytes the remote frees and the local revisions never pushed |
+// | `LORE_EVENT_BRANCH_DELETE` | `lore_branch_delete_event_data_t` | Emitted once the branch is deleted |
+void lore_branch_delete_async(const struct lore_global_args_t *globals,
+                              const struct lore_branch_delete_args_t *args,
+                              struct lore_event_callback_config_t callback);
 
 // List the local branches of the repository, or the remote's branches when `remote` is set in
 // `lore_global_args_t`. A remote listing ignores `archived` in `lore_branch_list_args_t`, and a

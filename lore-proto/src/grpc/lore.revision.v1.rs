@@ -106,6 +106,58 @@ impl ::prost::Name for BranchDeleteResponse {
         "/lore.revision.v1.BranchDeleteResponse".into()
     }
 }
+/// Request to purge a branch by id, or to preview the purge.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct BranchPurgeRequest {
+    /// Branch id obtained from a prior BranchGet / BranchList.
+    #[prost(bytes = "bytes", tag = "1")]
+    pub id: ::prost::bytes::Bytes,
+    /// When set, nothing changes and the response carries the preview.
+    #[prost(bool, tag = "2")]
+    pub preview: bool,
+    /// The branch latest the caller previewed. When non-empty and the branch
+    /// has moved since, the request fails with FAILED_PRECONDITION.
+    #[prost(bytes = "bytes", tag = "3")]
+    pub expected_latest: ::prost::bytes::Bytes,
+}
+impl ::prost::Name for BranchPurgeRequest {
+    const NAME: &'static str = "BranchPurgeRequest";
+    const PACKAGE: &'static str = "lore.revision.v1";
+    fn full_name() -> ::prost::alloc::string::String {
+        "lore.revision.v1.BranchPurgeRequest".into()
+    }
+    fn type_url() -> ::prost::alloc::string::String {
+        "/lore.revision.v1.BranchPurgeRequest".into()
+    }
+}
+/// Response to BranchPurge.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct BranchPurgeResponse {
+    /// The branch record before the purge, latest included.
+    #[prost(message, optional, tag = "1")]
+    pub branch: ::core::option::Option<crate::lore::model::v1::Branch>,
+    /// Revisions only this branch reaches; no other branch of the repository
+    /// keeps them. Filled only for a preview.
+    #[prost(uint64, tag = "2")]
+    pub unmerged_revisions: u64,
+    /// Estimated stored bytes that only those revisions reference. Filled only
+    /// for a preview.
+    #[prost(uint64, tag = "3")]
+    pub freed_bytes: u64,
+    /// True when the branch was purged, false for a preview.
+    #[prost(bool, tag = "4")]
+    pub purged: bool,
+}
+impl ::prost::Name for BranchPurgeResponse {
+    const NAME: &'static str = "BranchPurgeResponse";
+    const PACKAGE: &'static str = "lore.revision.v1";
+    fn full_name() -> ::prost::alloc::string::String {
+        "lore.revision.v1.BranchPurgeResponse".into()
+    }
+    fn type_url() -> ::prost::alloc::string::String {
+        "/lore.revision.v1.BranchPurgeResponse".into()
+    }
+}
 /// Request to look up a branch by id or by name.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct BranchGetRequest {
@@ -727,6 +779,35 @@ pub mod revision_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
+        /// Remove a branch for good: archive it, then drop its latest and
+        /// metadata keys so that it no longer keeps content alive. With `preview`
+        /// set nothing changes and the response reports what a purge would lose.
+        pub async fn branch_purge(
+            &mut self,
+            request: impl tonic::IntoRequest<super::BranchPurgeRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::BranchPurgeResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/lore.revision.v1.RevisionService/BranchPurge",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new("lore.revision.v1.RevisionService", "BranchPurge"),
+                );
+            self.inner.unary(req, path, codec).await
+        }
     }
 }
 /// Generated server implementations.
@@ -810,6 +891,16 @@ pub mod revision_service_server {
             request: tonic::Request<super::RevisionListRequest>,
         ) -> std::result::Result<
             tonic::Response<super::RevisionListResponse>,
+            tonic::Status,
+        >;
+        /// Remove a branch for good: archive it, then drop its latest and
+        /// metadata keys so that it no longer keeps content alive. With `preview`
+        /// set nothing changes and the response reports what a purge would lose.
+        async fn branch_purge(
+            &self,
+            request: tonic::Request<super::BranchPurgeRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::BranchPurgeResponse>,
             tonic::Status,
         >;
     }
@@ -1241,6 +1332,51 @@ pub mod revision_service_server {
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = RevisionListSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/lore.revision.v1.RevisionService/BranchPurge" => {
+                    #[allow(non_camel_case_types)]
+                    struct BranchPurgeSvc<T: RevisionService>(pub Arc<T>);
+                    impl<
+                        T: RevisionService,
+                    > tonic::server::UnaryService<super::BranchPurgeRequest>
+                    for BranchPurgeSvc<T> {
+                        type Response = super::BranchPurgeResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::BranchPurgeRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as RevisionService>::branch_purge(&inner, request).await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = BranchPurgeSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(

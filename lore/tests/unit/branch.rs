@@ -14,6 +14,7 @@ use lore_base::error::NotAuthenticated;
 use lore_base::error::NotAuthorized;
 use lore_base::runtime::LORE_CONTEXT;
 use lore_base::types::BranchId;
+use lore_base::types::Hash;
 use lore_error_set::FfiError;
 use lore_revision::branch::BranchError;
 use lore_revision::interface::ExecutionContext;
@@ -26,6 +27,7 @@ use lore_transport::ProtocolError;
 
 use crate::call::test_support::recording_callback;
 use crate::revision_graph::support::NamingRevision;
+use crate::revision_graph::support::PurgeAnswer;
 use crate::revision_graph::support::QueryAnswer;
 use crate::revision_graph::support::archive;
 use crate::revision_graph::support::create_in_store;
@@ -522,4 +524,341 @@ async fn offline_protect_and_unprotect_are_no_remote() {
         Some(lore_revision::interface::LoreMetadata::Boolean(0)),
         "offline protect must leave main unprotected"
     );
+}
+
+/// What [`delete_over_remote`] observed of a `lore branch delete` of `feature`.
+struct DeleteOverRemote {
+    result: Result<(), BranchError>,
+    /// The latest, unmerged revisions, freed bytes and unpushed revisions of each
+    /// `BranchDeletePreview` event sent.
+    previews: Vec<(Hash, u64, u64, u64)>,
+    /// The name of each `BranchDelete` event sent.
+    deleted: Vec<String>,
+    /// The branch, the preview flag and the expected latest of each purge the remote was asked for.
+    purges: Vec<(BranchId, bool, Hash)>,
+    /// Whether the local store still holds `feature` under its name afterwards.
+    held_locally: bool,
+    branch: BranchId,
+}
+
+/// Runs `delete_impl` for `feature` over a repository whose local store holds the branch with the
+/// latest `hash(2)`, and a remote that answers purges as `answer` says, after `setup` prepared the
+/// repository.
+async fn delete_over_remote<F: Future<Output = ()>>(
+    answer: Option<PurgeAnswer>,
+    globals: LoreGlobalArgs,
+    preview: u8,
+    expected_latest: Hash,
+    setup: impl FnOnce(Arc<RepositoryContext>, BranchId) -> F,
+) -> DeleteOverRemote {
+    let repository = new_repository();
+    let branch = new_branch();
+    let service = NamingRevision::new(QueryAnswer::Record(branch));
+    *service.purge_answer.lock().unwrap() = answer;
+    let store = store_with_remote(repository, service.clone()).await;
+    create_in_store(&store, repository, branch, "feature", "creator", hash(2)).await;
+    let write = local_write_context(&store, repository);
+    in_setup_context(store_repository_metadata(&write, new_branch())).await;
+    in_setup_context(setup(write, branch)).await;
+
+    let (events, callback) = recording_callback();
+    let execution = Arc::new(ExecutionContext::new_client(
+        globals,
+        EventDispatcher::new(callback),
+    ));
+    let result = LORE_CONTEXT
+        .scope(execution.clone(), async {
+            let context = full_context(&store, repository, store.remote.as_ref())
+                .await
+                .expect("connects to the test's remote");
+            delete_impl(
+                context,
+                LoreBranchDeleteArgs {
+                    branch: LoreString::from("feature"),
+                    preview,
+                    expected_latest,
+                },
+            )
+            .await
+        })
+        .await;
+    execution.dispatcher.drain().await;
+
+    let held_locally = in_setup_context(lore_revision::branch::archives_locally(
+        local_write_context(&store, repository),
+        branch,
+    ))
+    .await
+    .expect("reads the local store");
+    let events = events.lock().unwrap();
+    let previews = events
+        .iter()
+        .filter_map(|event| match event {
+            LoreEvent::BranchDeletePreview(data) => Some((
+                data.latest,
+                data.unmerged_revisions,
+                data.freed_bytes,
+                data.unpushed_revisions,
+            )),
+            _ => None,
+        })
+        .collect();
+    let deleted = events
+        .iter()
+        .filter_map(|event| match event {
+            LoreEvent::BranchDelete(data) => Some(data.name.to_string()),
+            _ => None,
+        })
+        .collect();
+    let purges = service.purges.lock().unwrap().clone();
+    DeleteOverRemote {
+        result,
+        previews,
+        deleted,
+        purges,
+        held_locally,
+        branch,
+    }
+}
+
+async fn nothing_to_set_up(_: Arc<RepositoryContext>, _: BranchId) {}
+
+/// A preview reports what the remote counted, and the local revisions the remote's latest doesn't
+/// reach, asks the remote for a preview only, and changes nothing locally.
+#[tokio::test]
+async fn delete_preview_reports_the_remote_counts_and_the_unpushed_revisions() {
+    let delete = delete_over_remote(
+        Some(Ok((5, 4096, hash(9)))),
+        LoreGlobalArgs::default(),
+        1,
+        Hash::default(),
+        nothing_to_set_up,
+    )
+    .await;
+
+    assert!(delete.result.is_ok(), "got {:?}", delete.result);
+    // The local latest, `hash(2)`, isn't the remote's, and holds no readable revision to walk past.
+    assert_eq!(delete.previews, [(hash(9), 5, 4096, 1)]);
+    assert_eq!(delete.purges, [(delete.branch, true, Hash::default())]);
+    assert_eq!(delete.deleted, Vec::<String>::new());
+    assert!(delete.held_locally, "a preview archived the local branch");
+}
+
+/// A branch whose local latest is the remote's has no unpushed revision.
+#[tokio::test]
+async fn delete_preview_reports_no_unpushed_revision_where_the_remote_has_the_latest() {
+    let delete = delete_over_remote(
+        Some(Ok((0, 0, hash(2)))),
+        LoreGlobalArgs::default(),
+        1,
+        Hash::default(),
+        nothing_to_set_up,
+    )
+    .await;
+
+    assert!(delete.result.is_ok(), "got {:?}", delete.result);
+    assert_eq!(delete.previews, [(hash(2), 0, 0, 0)]);
+}
+
+/// A delete asks the remote to purge the branch with the previewed latest as the expected one,
+/// archives the local branch, and reports it.
+#[tokio::test]
+async fn delete_passes_the_expected_latest_and_archives_the_local_branch() {
+    let delete = delete_over_remote(
+        Some(Ok((5, 4096, hash(9)))),
+        LoreGlobalArgs::default(),
+        0,
+        hash(9),
+        nothing_to_set_up,
+    )
+    .await;
+
+    assert!(delete.result.is_ok(), "got {:?}", delete.result);
+    assert_eq!(delete.purges, [(delete.branch, false, hash(9))]);
+    assert_eq!(delete.deleted, ["feature"]);
+    assert!(!delete.held_locally, "the local branch wasn't archived");
+}
+
+/// A dry run of a delete asks the remote for nothing, deletes nothing and reports nothing.
+#[tokio::test]
+async fn delete_dry_run_purges_nothing() {
+    let delete = delete_over_remote(
+        Some(Ok((5, 4096, hash(9)))),
+        LoreGlobalArgs {
+            dry_run: 1,
+            ..Default::default()
+        },
+        0,
+        hash(9),
+        nothing_to_set_up,
+    )
+    .await;
+
+    assert!(delete.result.is_ok(), "got {:?}", delete.result);
+    assert_eq!(delete.purges, []);
+    assert_eq!(delete.deleted, Vec::<String>::new());
+    assert!(delete.held_locally);
+}
+
+/// A delete of the branch that moved since the preview fails with `BranchAdvanced`, keeps the local
+/// branch and reports no delete.
+#[tokio::test]
+async fn delete_of_a_branch_that_moved_fails_and_keeps_the_local_branch() {
+    let delete = delete_over_remote(
+        Some(Err(ProtocolError::internal(
+            "remote rejected the request: Branch moved since the preview",
+        ))),
+        LoreGlobalArgs::default(),
+        0,
+        hash(9),
+        nothing_to_set_up,
+    )
+    .await;
+
+    assert!(
+        delete
+            .result
+            .as_ref()
+            .is_err_and(|err| err.is_branch_advanced()),
+        "got {:?}",
+        delete.result
+    );
+    assert_eq!(delete.deleted, Vec::<String>::new());
+    assert!(delete.held_locally);
+}
+
+/// A delete of a branch the remote doesn't hold fails with `BranchNotFound`.
+#[tokio::test]
+async fn delete_of_a_branch_the_remote_lacks_fails_with_branch_not_found() {
+    let delete = delete_over_remote(
+        Some(Err(ProtocolError::from(lore_base::error::NotFound))),
+        LoreGlobalArgs::default(),
+        0,
+        Hash::default(),
+        nothing_to_set_up,
+    )
+    .await;
+
+    assert!(
+        delete
+            .result
+            .as_ref()
+            .is_err_and(|err| err.is_branch_not_found()),
+        "got {:?}",
+        delete.result
+    );
+    assert!(delete.held_locally);
+}
+
+/// A remote that predates the purge fails a preview and a delete with `NotSupported`, and the
+/// delete leaves the local branch alone.
+#[tokio::test]
+async fn delete_over_a_remote_that_predates_it_fails_with_not_supported() {
+    for preview in [1, 0] {
+        let delete = delete_over_remote(
+            None,
+            LoreGlobalArgs::default(),
+            preview,
+            Hash::default(),
+            nothing_to_set_up,
+        )
+        .await;
+
+        assert!(
+            delete
+                .result
+                .as_ref()
+                .is_err_and(|err| err.is_not_supported()),
+            "preview {preview}: got {:?}",
+            delete.result
+        );
+        assert_eq!(delete.deleted, Vec::<String>::new());
+        assert!(delete.held_locally, "preview {preview}");
+    }
+}
+
+/// A delete and a preview of the current branch fail with `DeleteCurrent` before the remote is
+/// asked anything.
+#[tokio::test]
+async fn delete_of_the_current_branch_fails_with_delete_current() {
+    for preview in [1, 0] {
+        let delete = delete_over_remote(
+            Some(Ok((5, 4096, hash(9)))),
+            LoreGlobalArgs::default(),
+            preview,
+            Hash::default(),
+            |repository, branch| async move {
+                lore_revision::instance::store_current_anchor_branch(&repository, branch)
+                    .await
+                    .expect("stores the current branch");
+            },
+        )
+        .await;
+
+        assert!(
+            delete
+                .result
+                .as_ref()
+                .is_err_and(|err| err.is_delete_current()),
+            "preview {preview}: got {:?}",
+            delete.result
+        );
+        assert_eq!(delete.purges, [], "preview {preview}");
+    }
+}
+
+/// A delete of the default branch fails with `DeleteDefault` before the remote is asked anything.
+#[tokio::test]
+async fn delete_of_the_default_branch_fails_with_delete_default() {
+    let delete = delete_over_remote(
+        Some(Ok((5, 4096, hash(9)))),
+        LoreGlobalArgs::default(),
+        0,
+        Hash::default(),
+        |repository, branch| async move {
+            store_repository_metadata(&repository, branch).await;
+        },
+    )
+    .await;
+
+    assert!(
+        delete
+            .result
+            .as_ref()
+            .is_err_and(|err| err.is_delete_default()),
+        "got {:?}",
+        delete.result
+    );
+    assert_eq!(delete.purges, []);
+}
+
+/// A delete in local or offline mode fails with `NoRemote` before the remote is asked anything.
+#[tokio::test]
+async fn delete_without_the_remote_fails_with_no_remote() {
+    for globals in [
+        LoreGlobalArgs {
+            local: 1,
+            ..Default::default()
+        },
+        LoreGlobalArgs {
+            offline: 1,
+            ..Default::default()
+        },
+    ] {
+        let delete = delete_over_remote(
+            Some(Ok((5, 4096, hash(9)))),
+            globals.clone(),
+            0,
+            Hash::default(),
+            nothing_to_set_up,
+        )
+        .await;
+
+        assert!(
+            delete.result.as_ref().is_err_and(|err| err.is_no_remote()),
+            "{globals:?}: got {:?}",
+            delete.result
+        );
+        assert_eq!(delete.purges, []);
+    }
 }

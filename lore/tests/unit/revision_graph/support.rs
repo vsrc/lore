@@ -68,6 +68,7 @@ use lore_storage::test_util::HookedStore;
 use lore_storage::test_util::ImmutableCall;
 use lore_storage::test_util::StoreCall;
 use lore_transport::BranchListResponse;
+use lore_transport::BranchPurgeOutcome;
 use lore_transport::BranchPushError;
 use lore_transport::BranchPushResponse;
 use lore_transport::BranchQueryResponse;
@@ -559,6 +560,9 @@ pub(crate) enum SetAnswer {
     Refused(ProtocolError),
 }
 
+/// What a branch purge answers: the unmerged revisions, the bytes freed and the latest, or a failure.
+pub(crate) type PurgeAnswer = Result<(u64, u64, Hash), ProtocolError>;
+
 /// A remote revision service that answers every branch query as `query` says, every revision list
 /// as `list` says, every branch metadata get as `metadata` says and each branch metadata set as the
 /// next of its set answers says, accepts every branch delete, records what each branch query,
@@ -579,6 +583,11 @@ pub(crate) struct NamingRevision {
     metadata_went: AtomicBool,
     /// The branch each branch delete asked for, in order.
     pub(crate) deletes: Mutex<Vec<BranchId>>,
+    /// What every branch purge answers: the unmerged revisions, the bytes freed and the latest it
+    /// reports. `None` leaves the purge unserved, as a server that predates it does.
+    pub(crate) purge_answer: Mutex<Option<PurgeAnswer>>,
+    /// The branch, the preview flag and the expected latest each branch purge asked for, in order.
+    pub(crate) purges: Mutex<Vec<(BranchId, bool, Hash)>>,
 }
 
 impl NamingRevision {
@@ -620,6 +629,8 @@ impl NamingRevision {
             metadata_sets: Mutex::default(),
             metadata_went: AtomicBool::new(false),
             deletes: Mutex::default(),
+            purge_answer: Mutex::default(),
+            purges: Mutex::default(),
         })
     }
 }
@@ -646,6 +657,36 @@ impl Revision for NamingRevision {
     async fn branch_delete(&self, branch: BranchId) -> Result<(), ProtocolError> {
         self.deletes.lock().unwrap().push(branch);
         Ok(())
+    }
+
+    async fn branch_purge(
+        &self,
+        branch: BranchId,
+        preview: bool,
+        expected_latest: Hash,
+    ) -> Result<BranchPurgeOutcome, ProtocolError> {
+        self.purges
+            .lock()
+            .unwrap()
+            .push((branch, preview, expected_latest));
+        let answer = self.purge_answer.lock().unwrap().clone();
+        match answer {
+            None => Err(ProtocolError::from(lore_base::error::NotSupported {
+                operation: "branch purge".to_owned(),
+            })),
+            Some(Err(err)) => Err(err),
+            Some(Ok((unmerged_revisions, freed_bytes, latest))) => Ok(BranchPurgeOutcome {
+                record: BranchRecord {
+                    id: branch,
+                    name: "feature".to_owned(),
+                    latest,
+                    ..Default::default()
+                },
+                unmerged_revisions,
+                freed_bytes,
+                purged: !preview,
+            }),
+        }
     }
 
     async fn branch_query(

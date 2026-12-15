@@ -62,6 +62,13 @@ impl RevisionServiceV1 for ThrottlingServer {
         Err(Status::unimplemented("not used by this test"))
     }
 
+    async fn branch_purge(
+        &self,
+        _: Request<proto::BranchPurgeRequest>,
+    ) -> Result<Response<proto::BranchPurgeResponse>, Status> {
+        Err(Status::unimplemented("not used by this test"))
+    }
+
     async fn branch_get(
         &self,
         _: Request<proto::BranchGetRequest>,

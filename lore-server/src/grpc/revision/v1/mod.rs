@@ -10,6 +10,7 @@ pub mod branch_lineage;
 pub mod branch_list;
 pub mod branch_metadata_get;
 pub mod branch_metadata_set;
+pub mod branch_purge;
 pub mod branch_push;
 mod branch_record;
 pub mod revision_list;

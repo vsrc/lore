@@ -28,6 +28,7 @@ use crate::error::BranchPushError;
 use crate::error::ProtocolError;
 use crate::error::branch_push_error;
 use crate::types::BranchListResponse;
+use crate::types::BranchPurgeOutcome;
 use crate::types::BranchPushResponse;
 use crate::types::BranchQueryResponse;
 use crate::types::BranchRecord;
@@ -121,6 +122,50 @@ impl RevisionService {
         };
 
         Ok(())
+    }
+
+    /// Purges `branch` at the remote, or previews the purge when `preview` is set. A non-zero
+    /// `expected_latest` makes the remote refuse when the branch has moved on from it.
+    pub async fn branch_purge(
+        &self,
+        branch: BranchId,
+        preview: bool,
+        expected_latest: Hash,
+    ) -> Result<BranchPurgeOutcome, ProtocolError> {
+        lore_debug!("Purging remote branch {} (preview: {})", branch, preview);
+        let _ = RequestScopedCounter::new(self.request_inflight.clone());
+
+        let mut retry = grpc_retry();
+        let response = loop {
+            let request = revision_v1::BranchPurgeRequest {
+                id: branch.into(),
+                preview,
+                expected_latest: if expected_latest == Hash::default() {
+                    Default::default()
+                } else {
+                    expected_latest.into()
+                },
+            };
+
+            let mut client = self.client.clone();
+
+            match client.branch_purge(request).await {
+                Ok(response) => break response.into_inner(),
+                Err(status) => {
+                    handle_error(&mut retry, status).await?;
+                }
+            }
+        };
+
+        let record = response
+            .branch
+            .ok_or_else(|| ProtocolError::internal("BranchPurge response missing branch"))?;
+        Ok(BranchPurgeOutcome {
+            record: branch_record_from_v1(record),
+            unmerged_revisions: response.unmerged_revisions,
+            freed_bytes: response.freed_bytes,
+            purged: response.purged,
+        })
     }
 
     /// The records of the remote's live branches, and its archived ones when `include_deleted` is

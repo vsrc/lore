@@ -1642,6 +1642,26 @@ impl Revision for GRPCRevision {
         .await
     }
 
+    async fn branch_purge(
+        &self,
+        branch: BranchId,
+        preview: bool,
+        expected_latest: Hash,
+    ) -> Result<BranchPurgeOutcome, ProtocolError> {
+        with_reconnect(
+            &self.connection,
+            || async {
+                self.client
+                    .read()
+                    .await
+                    .branch_purge(branch, preview, expected_latest)
+                    .await
+            },
+            |reconnect_id| self.reconnect(reconnect_id),
+        )
+        .await
+    }
+
     async fn branch_query(
         &self,
         branch: Option<BranchId>,

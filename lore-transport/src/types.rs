@@ -198,6 +198,18 @@ pub struct BranchRecord {
 /// The answer to a branch query: the branch's record.
 pub type BranchQueryResponse = BranchRecord;
 
+/// The answer to a branch purge or to its preview.
+pub struct BranchPurgeOutcome {
+    /// The branch's record before the purge, with its latest.
+    pub record: BranchRecord,
+    /// Revisions only the branch reaches. Filled for a preview.
+    pub unmerged_revisions: u64,
+    /// Estimated stored bytes only those revisions reference. Filled for a preview.
+    pub freed_bytes: u64,
+    /// Whether the branch was purged. A preview leaves it `false`.
+    pub purged: bool,
+}
+
 pub struct BranchListResponse {
     /// Branch list
     pub list: Vec<BranchRecord>,
