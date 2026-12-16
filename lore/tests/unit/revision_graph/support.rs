@@ -522,6 +522,10 @@ pub(crate) enum QueryAnswer {
     NotFound,
     /// The remote is overloaded.
     SlowDown,
+    /// The connection dropped.
+    Disconnected,
+    /// No answer ever comes, as while a dropped connection reconnects.
+    Silent,
 }
 
 /// How [`NamingRevision`] answers a revision list.
@@ -708,6 +712,8 @@ impl Revision for NamingRevision {
             QueryAnswer::Answer(record) => Ok(record.clone()),
             QueryAnswer::NotFound => Err(ProtocolError::from(NotFound)),
             QueryAnswer::SlowDown => Err(ProtocolError::from(SlowDown)),
+            QueryAnswer::Disconnected => Err(ProtocolError::from(lore_base::error::Disconnected)),
+            QueryAnswer::Silent => std::future::pending().await,
         }
     }
 

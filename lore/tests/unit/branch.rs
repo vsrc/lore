@@ -551,9 +551,29 @@ async fn delete_over_remote<F: Future<Output = ()>>(
     expected_latest: Hash,
     setup: impl FnOnce(Arc<RepositoryContext>, BranchId) -> F,
 ) -> DeleteOverRemote {
+    delete_over_answering_remote(
+        QueryAnswer::Record,
+        answer,
+        globals,
+        preview,
+        expected_latest,
+        setup,
+    )
+    .await
+}
+
+/// [`delete_over_remote`], with branch queries answered as `query` says.
+async fn delete_over_answering_remote<F: Future<Output = ()>>(
+    query: impl FnOnce(BranchId) -> QueryAnswer,
+    answer: Option<PurgeAnswer>,
+    globals: LoreGlobalArgs,
+    preview: u8,
+    expected_latest: Hash,
+    setup: impl FnOnce(Arc<RepositoryContext>, BranchId) -> F,
+) -> DeleteOverRemote {
     let repository = new_repository();
     let branch = new_branch();
-    let service = NamingRevision::new(QueryAnswer::Record(branch));
+    let service = NamingRevision::new(query(branch));
     *service.purge_answer.lock().unwrap() = answer;
     let store = store_with_remote(repository, service.clone()).await;
     create_in_store(&store, repository, branch, "feature", "creator", hash(2)).await;
@@ -881,6 +901,41 @@ async fn delete_of_the_default_branch_fails_with_delete_default() {
         delete.result
     );
     assert_eq!(delete.purges, []);
+}
+
+/// A preview and a delete over a connection that dropped, or that answers nothing while it
+/// reconnects, go on without the remote and send it no purge. Here that is `NoRemote`, as a
+/// repository in memory can't hold the delete.
+#[tokio::test]
+async fn delete_over_a_dropped_connection_goes_on_without_the_remote() {
+    for (answer, preview) in [
+        (QueryAnswer::Disconnected, 1),
+        (QueryAnswer::Disconnected, 0),
+        (QueryAnswer::Silent, 1),
+        (QueryAnswer::Silent, 0),
+    ] {
+        let delete = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            delete_over_answering_remote(
+                |_| answer,
+                Some(Ok((5, 4096, hash(9)))),
+                LoreGlobalArgs::default(),
+                preview,
+                Hash::default(),
+                nothing_to_set_up,
+            ),
+        )
+        .await
+        .expect("the delete doesn't wait for the reconnect");
+
+        assert!(
+            delete.result.as_ref().is_err_and(|err| err.is_no_remote()),
+            "got {:?}",
+            delete.result
+        );
+        assert_eq!(delete.purges, []);
+        assert!(delete.held_locally);
+    }
 }
 
 /// A delete in local or offline mode fails with `NoRemote` before the remote is asked anything.
