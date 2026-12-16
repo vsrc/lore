@@ -104,12 +104,16 @@ struct Target {
 /// can hold the delete.
 async fn target(repository: &Arc<RepositoryContext>, branch: &str) -> Result<Target, BranchError> {
     let status = branch::resolve(repository.clone(), branch).await?;
-    if status.deleted {
+    let id = status.id;
+    // The local store also reads as deleted where it only lacks the branch's name, as on a dry
+    // run, which keeps nothing of what it looks up. The remote knows.
+    if status.deleted
+        && (reach(repository).await?.is_none() || !branch::holds_remotely(repository, id).await?)
+    {
         return Err(BranchError::from(BranchNotFound {
             branch: branch.to_string(),
         }));
     }
-    let id = status.id;
 
     if let Ok((_revision, current)) = crate::instance::load_current_anchor(repository).await
         && current == id
