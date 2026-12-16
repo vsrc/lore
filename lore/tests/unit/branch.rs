@@ -626,6 +626,30 @@ async fn delete_over_remote<F: Future<Output = ()>>(
 
 async fn nothing_to_set_up(_: Arc<RepositoryContext>, _: BranchId) {}
 
+/// A preview of a branch delete finds a branch the remote holds live where the local store names no
+/// such branch, as on a dry run in a clone that never had it checked out.
+#[tokio::test]
+async fn delete_preview_finds_a_branch_only_the_remote_names() {
+    let delete = delete_over_remote(
+        Some(Ok((1, 4096, hash(2)))),
+        LoreGlobalArgs {
+            dry_run: 1,
+            ..Default::default()
+        },
+        1,
+        Hash::default(),
+        |repository, branch| async move {
+            lore_revision::branch::archive_local(repository, branch)
+                .await
+                .expect("releases the local name");
+        },
+    )
+    .await;
+
+    assert!(delete.result.is_ok(), "got {:?}", delete.result);
+    assert_eq!(delete.previews.len(), 1);
+}
+
 /// A preview reports what the remote counted, and the local revisions the remote's latest doesn't
 /// reach, asks the remote for a preview only, and changes nothing locally.
 #[tokio::test]
