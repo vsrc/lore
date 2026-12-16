@@ -1670,6 +1670,16 @@ impl RepositoryContext {
         Arc::new(self.mounted(id, MountKind::Link, RemoteState::Offline))
     }
 
+    /// This context reading only what the instance holds, as in offline mode: it never connects to
+    /// the remote.
+    pub(crate) fn to_offline_context(&self) -> Arc<Self> {
+        Arc::new(RepositoryContext {
+            remote: remote_arc(RemoteState::Offline),
+            endpoint: None,
+            ..self.inherited()
+        })
+    }
+
     /// This context aimed at the repository a layer draws from, as
     /// [`Self::to_link_context`] does for a link.
     #[allow(clippy::unused_async)]

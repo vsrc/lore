@@ -938,6 +938,28 @@ async fn delete_over_a_dropped_connection_goes_on_without_the_remote() {
     }
 }
 
+/// A preview goes on without the remote where the connect itself doesn't end, as on a connection
+/// kept from an earlier command that is reconnecting.
+#[tokio::test]
+async fn delete_preview_does_not_wait_for_a_connect_that_hangs() {
+    let preview = under_globals(LoreGlobalArgs::default(), async {
+        let hanging = lore_revision::protocol::lazy_shared_connect(std::future::pending());
+        let repository = context_with_state(RemoteState::Pending(hanging)).await;
+        tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            lore_revision::branch::delete::preview(repository, "feature"),
+        )
+        .await
+    })
+    .await
+    .expect("the preview doesn't wait for the connect");
+
+    assert!(
+        preview.as_ref().is_err_and(|err| err.is_branch_not_found()),
+        "got {preview:?}"
+    );
+}
+
 /// A delete in local or offline mode fails with `NoRemote` before the remote is asked anything.
 #[tokio::test]
 async fn delete_without_the_remote_fails_with_no_remote() {
