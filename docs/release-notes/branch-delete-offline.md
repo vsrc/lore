@@ -9,4 +9,5 @@ type: feature
 - `lore-capi`: `lore_branch_delete` without the remote archives the local branch and holds the delete for the next
   `lore_branch_push` or `lore_revision_sync`, where it failed with `LORE_ERROR_CODE_NO_REMOTE`. `local` in
   `lore_branch_delete_preview_event_data_t` and `queued` in `lore_branch_delete_event_data_t` report it, and the new
-  `LORE_EVENT_BRANCH_DELETE_HELD` reports a delete that still waits or that the remote refused.
+  `LORE_EVENT_BRANCH_DELETE_HELD` reports a delete that still waits or that the remote refused. A remote connected
+  earlier that doesn't answer within five seconds counts as not reached.

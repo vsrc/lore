@@ -9,6 +9,7 @@
 
 use std::future::Future;
 use std::sync::Arc;
+use std::time::Duration;
 
 use lore_base::error::BranchAdvanced;
 use lore_base::error::NoRemote;
@@ -34,6 +35,10 @@ pub mod queue;
 
 /// The most local revisions [`preview`] walks to count those never pushed.
 pub const MAX_UNPUSHED_WALK: u64 = 10_000;
+
+/// How long [`reach`] waits for the remote to answer. A connection that drops reconnects for minutes
+/// before it fails, which a program that stays open would wait for.
+const REACH_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The text of the refusal the remote answers a delete of a branch that moved since its preview.
 const MOVED: &str = "Branch moved since the preview";
@@ -108,7 +113,8 @@ async fn target(repository: &Arc<RepositoryContext>, branch: &str) -> Result<Tar
     // The local store also reads as deleted where it only lacks the branch's name, as on a dry
     // run, which keeps nothing of what it looks up. The remote knows.
     if status.deleted
-        && (reach(repository).await?.is_none() || !branch::holds_remotely(repository, id).await?)
+        && (reach(repository, id).await?.is_none()
+            || !branch::holds_remotely(repository, id).await?)
     {
         return Err(BranchError::from(BranchNotFound {
             branch: branch.to_string(),
@@ -125,7 +131,7 @@ async fn target(repository: &Arc<RepositoryContext>, branch: &str) -> Result<Tar
 
     let (_, _, metadata) = branch::archivable_metadata(repository, id).await?;
     let name = branch::name(&metadata).unwrap_or(branch).to_string();
-    let revision = reach(repository).await?;
+    let revision = reach(repository, id).await?;
     if revision.is_none() && repository.dot_dir_path().is_err() {
         let mut error = BranchError::from(NoRemote);
         error.push_context("a repository in memory can't hold a branch delete for later");
@@ -134,9 +140,11 @@ async fn target(repository: &Arc<RepositoryContext>, branch: &str) -> Result<Tar
     Ok(Target { id, name, revision })
 }
 
-/// The remote's revision service, or `None` where there is no remote to reach now.
+/// The remote's revision service, or `None` where there is no remote to reach now: none to connect
+/// to, or one connected earlier that doesn't answer a query of `branch` within [`REACH_TIMEOUT`].
 async fn reach(
     repository: &Arc<RepositoryContext>,
+    branch: BranchId,
 ) -> Result<Option<Arc<dyn lore_transport::Revision>>, BranchError> {
     let context = execution_context();
     let globals = context.globals();
@@ -148,7 +156,21 @@ async fn reach(
         Err(err) => Err(err),
     };
     match connected {
-        Ok(revision) => Ok(Some(revision)),
+        Ok(revision) => {
+            let query = revision.branch_query(Some(branch), None);
+            match tokio::time::timeout(REACH_TIMEOUT, query).await {
+                Ok(Err(err)) if err.is_disconnected() => {
+                    lore_debug!("Branch delete without the remote: {err}");
+                    Ok(None)
+                }
+                // Any other answer, a refusal too, comes from a remote that is there.
+                Ok(_) => Ok(Some(revision)),
+                Err(_elapsed) => {
+                    lore_debug!("Branch delete without the remote: it doesn't answer");
+                    Ok(None)
+                }
+            }
+        }
         Err(err) if err.is_no_remote() || err.is_disconnected() => {
             lore_debug!("Branch delete without the remote: {err}");
             Ok(None)
